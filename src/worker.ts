@@ -136,9 +136,12 @@ async function renderPdf(env: Env, t: EmbeddedTheme): Promise<Uint8Array> {
   const browser = await launchBrowser(env);
   try {
     const page = await browser.newPage();
-    // networkidle0 lets inline data: URLs — and the Google Fonts @import some
-    // themes use — settle before printing.
-    await page.setContent(themeHtml(t), { waitUntil: "networkidle0" });
+    // Let inline data: URLs — and the Google Fonts @import some themes use —
+    // settle before printing. Puppeteer 25 dropped networkidle* from
+    // setContent, so wait for load, then network idle, then font readiness.
+    await page.setContent(themeHtml(t), { waitUntil: "load" });
+    await page.waitForNetworkIdle({ idleTime: 500, timeout: 10_000 }).catch(() => undefined);
+    await page.evaluate("document.fonts.ready.then(() => true)");
     const pdf = await page.pdf({
       printBackground: true,
       preferCSSPageSize: true, // honor the theme's @page{ size:A4; margin:0 }
