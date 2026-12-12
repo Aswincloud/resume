@@ -1,0 +1,81 @@
+/**
+ * @file e2e/smoke.spec.js
+ * @description Smoke tests for the resume Worker, served by `wrangler dev`.
+ */
+import { readdirSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { test, expect } from './fixtures.js';
+
+// resume.html (default) + every themes/*.html, the same set embed.mjs bundles.
+const THEME_COUNT = 1 + readdirSync(fileURLToPath(new URL('../themes', import.meta.url)))
+  .filter((f) => f.endsWith('.html')).length;
+const DEFAULT_TITLE = 'Aswin — Senior Software Engineer · Resume';
+
+test('resume page loads with 200 and the right title', async ({ page }) => {
+  const resp = await page.goto('/');
+  expect(resp?.status()).toBe(200);
+  expect(resp?.headers()['content-type']).toContain('text/html');
+  await expect(page).toHaveTitle(DEFAULT_TITLE);
+});
+
+test('key resume content is present', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.locator('.name')).toHaveText('ASWIN');
+  await expect(page.locator('.role')).toHaveText('Senior Software Engineer');
+  for (const h of ['Contact', 'Skills', 'Education', 'Certifications']) {
+    await expect(page.getByRole('heading', { name: h, exact: true })).toBeVisible();
+  }
+  for (const s of ['Profile', 'Experience', 'Projects']) {
+    await expect(page.locator('.sec-title', { hasText: s })).toBeVisible();
+  }
+  // The photo is spliced in by the Worker as a data: URI and must decode.
+  const photo = page.locator('img.photo');
+  await expect(photo).toHaveAttribute('src', /^data:image\//);
+  await expect.poll(() => photo.evaluate((img) => img.complete && img.naturalWidth)).toBeGreaterThan(0);
+  // Top bar: download link points at the default theme's PDF route.
+  await expect(page.locator('#dl')).toHaveAttribute('href', '/Aswin_Resume.pdf?download');
+});
+
+test('theme picker switches to another theme', async ({ page }) => {
+  await page.goto('/');
+  const picker = page.locator('#theme');
+  await expect(picker.locator('option')).toHaveCount(THEME_COUNT);
+  await Promise.all([
+    page.waitForURL('**/themes/bauhaus'),
+    picker.selectOption('/themes/bauhaus'),
+  ]);
+  await expect(page).toHaveTitle(`${DEFAULT_TITLE} (Bauhaus / Bold Blocks)`);
+  await expect(page.locator('#theme')).toHaveValue('/themes/bauhaus');
+  await expect(page.locator('#dl')).toHaveAttribute('href', '/themes/bauhaus/Aswin_Resume.pdf?download');
+});
+
+test('themes gallery lists every theme', async ({ page }) => {
+  const resp = await page.goto('/themes');
+  expect(resp?.status()).toBe(200);
+  await expect(page).toHaveTitle('Aswin — Resume themes');
+  await expect(page.locator('li a.card')).toHaveCount(THEME_COUNT);
+  await expect(page.locator('li a.pdf').first()).toHaveAttribute('href', '/Aswin_Resume.pdf');
+});
+
+test('support widget is wired up (against a local stub)', async ({ page, external }) => {
+  await page.goto('/');
+  await expect.poll(() => page.evaluate(() => window.__chatwootRun?.baseUrl)).toBe('https://support.aswincloud.com');
+  expect(await page.evaluate(() => window.__chatwootRun.websiteToken)).toBeTruthy();
+  expect(external.some((u) => u.startsWith('https://support.aswincloud.com/packs/js/sdk.js'))).toBe(true);
+});
+
+test.describe('mobile viewport', () => {
+  test.use({ viewport: { width: 375, height: 812 }, isMobile: true, hasTouch: true });
+
+  for (const path of ['/', '/themes/bauhaus']) {
+    test(`${path} does not overflow horizontally`, async ({ page }) => {
+      await page.goto(path);
+      await expect(page.locator('#topbar')).toBeVisible();
+      const { scrollWidth, clientWidth } = await page.evaluate(() => ({
+        scrollWidth: document.documentElement.scrollWidth,
+        clientWidth: document.documentElement.clientWidth,
+      }));
+      expect(scrollWidth).toBeLessThanOrEqual(clientWidth);
+    });
+  }
+});
