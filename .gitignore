@@ -12,3 +12,7 @@ worker-configuration.d.ts
 # Generated theme bundle (rebuilt by scripts/embed.mjs on every build)
 themes.embedded.json
 resume.embedded.html
+
+# Playwright
+test-results/
+playwright-report/

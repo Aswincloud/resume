@@ -94,8 +94,10 @@ Deploys are wired through **Cloudflare Workers' Git integration**: push to `main
 deploys production (`resume.aswincloud.com`), and pull requests get their own
 preview URL automatically — no GitHub Actions for deploys.
 
-The only workflow in the repo is `.github/workflows/auto-approve.yml`, which
-auto-approves admin PRs; it plays no part in building or deploying the resume.
+None of the GitHub Actions workflows build or deploy the resume. `e2e.yml` runs
+the Playwright smoke tests (`npm run test:e2e`) against a local `wrangler dev`,
+with all third-party requests stubbed, and checks that `build.sh` produces a
+PDF. The rest are org housekeeping (auto-approve, Dependabot auto-merge).
 
 ### One-time setup
 1. Create a KV namespace and put its id in `wrangler.jsonc` (`PDF_CACHE` binding).
