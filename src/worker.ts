@@ -129,6 +129,16 @@ class BrowserUnavailable extends Error {
   }
 }
 
+// Did Browser Run turn a launch down for quota reasons? @cloudflare/puppeteer
+// reports the HTTP status as "… code: 429: message: …". Look for that exact
+// marker, not a bare "429": other launch failures carry arbitrary text (process
+// ids, timestamps) that contains those digits by chance, and were then reported
+// as the daily cap with a one-hour Retry-After.
+function isRateLimited(err: unknown): boolean {
+  const text = String(err).toLowerCase();
+  return text.includes("code: 429") || text.includes("rate limit") || text.includes("time limit");
+}
+
 // Browser Run meters two things on Workers Free: new browsers (1 every 20 s,
 // 3 concurrent) and total browser time (10 min per UTC day). Every render
 // therefore launches a fresh browser and closes it the moment the PDF is out —
@@ -149,7 +159,7 @@ async function launchBrowser(env: Env): Promise<Browser> {
         lastErr = err;
         // Launch budget said yes but Browser Run still refused: that is the
         // daily time cap, which no amount of waiting inside this request fixes.
-        if (limits && /429|rate limit|time limit/i.test(String(err))) {
+        if (limits && isRateLimited(err)) {
           const used = (limits as { usedBrowserTimeSeconds?: number }).usedBrowserTimeSeconds;
           throw new BrowserUnavailable(
             `Browser Run refused a launch with budget available (${String(err)}); daily browser time used: ${used ?? "?"}s`,
@@ -342,14 +352,33 @@ const routes = {
       // diagnosable from the log alone.
       const limits = await puppeteer.limits(env.BROWSER).catch(() => undefined);
       console.log(JSON.stringify({ msg: "pdf render failed", theme: r.theme.id, err: String(err), limits }));
-      if (err instanceof BrowserUnavailable) {
-        return new Response(
-          "PDF rendering is temporarily unavailable: the site's daily rendering budget is in use. " +
-            "Please try again in a little while, or view the resume in the browser instead.",
-          { status: 503, headers: { "retry-after": String(err.retryAfter), "cache-control": "no-store" } },
-        );
+      const busy = err instanceof BrowserUnavailable;
+      const status = busy ? 503 : 502;
+      const headers: Record<string, string> = { "cache-control": "no-store" };
+      if (busy) headers["retry-after"] = String(err.retryAfter);
+      const text = busy
+        ? "PDF rendering is temporarily unavailable: the site's daily rendering budget is in use. " +
+          "Please try again in a little while, or view the resume in the browser instead."
+        : "Failed to render PDF.";
+      // Someone who clicked "PDF" in a browser gets a page with a way forward;
+      // scripts and other clients keep the plain-text body.
+      if ((request.headers.get("accept") ?? "").includes("text/html")) {
+        return messagePage({
+          status,
+          headers,
+          title: "PDF not available right now",
+          text: busy
+            ? "The PDF for this theme has not been generated yet and the site's rendering budget is in use. " +
+              "Please try again in a little while."
+            : "Something went wrong while generating this PDF. Please try again in a little while.",
+          hint: "In the meantime, open the resume and use your browser's Print → Save as PDF: the page is laid out for A4.",
+          links: [
+            { href: pagePath(r.theme), label: "View the resume" },
+            { href: THEMES_PREFIX, label: "Browse themes" },
+          ],
+        });
       }
-      return new Response("Failed to render PDF.", { status: 502, headers: { "cache-control": "no-store" } });
+      return new Response(text, { status, headers });
     }
 
     const disposition = url.searchParams.has("download")
@@ -428,6 +457,28 @@ function topBar(current: EmbeddedTheme): string {
   );
 }
 
+// schema.org description of the person the resume is about, for search engines.
+// The profile links are read from the theme's own contact block, so they cannot
+// drift from what the page shows.
+function personJsonLd(theme: EmbeddedTheme, origin: string, photoSrc: string): string {
+  const sameAs = new Set<string>();
+  for (const part of theme.html.split('href="').slice(1)) {
+    const href = part.slice(0, part.indexOf('"'));
+    if (href.startsWith("https://github.com/") || href.startsWith("https://linkedin.com/in/")) sameAs.add(href);
+  }
+  const person = {
+    "@context": "https://schema.org",
+    "@type": "Person",
+    name: "Aswin",
+    jobTitle: "Senior Software Engineer",
+    url: `${origin}/`,
+    image: origin + photoSrc,
+    sameAs: [...sameAs],
+  };
+  // "<" never appears literally, so the JSON cannot close the <script> early.
+  return JSON.stringify(person).replace(/</g, "\\u003c");
+}
+
 // Turn a print-oriented theme into a web page: add page metadata, the fixed
 // top bar with the theme picker, and screen-only styling. Everything injected
 // is scoped to @media screen, so it can never affect the PDF (which is
@@ -471,6 +522,10 @@ function webPage(theme: EmbeddedTheme, origin: string, photoSrc: string): string
   <meta property="og:description" content="Resume — senior AI-accelerator software engineer.">
   <meta property="og:type" content="profile">
   <meta property="og:url" content="${escapeHtml(origin)}/">
+  <meta property="og:image" content="${escapeHtml(origin + photoSrc)}">
+  <meta property="og:image:alt" content="Portrait of Aswin">
+  <meta name="twitter:card" content="summary">
+  <script type="application/ld+json">${personJsonLd(theme, origin, photoSrc)}</script>
   <link rel="canonical" href="${escapeHtml(origin)}/">
   <style>
   @media screen {
@@ -571,10 +626,35 @@ function galleryPage(): string {
 // Anything that is not a route. A page rather than a bare "Not found" so a
 // mistyped or outdated link (a renamed theme, say) still leads somewhere.
 function notFound(): Response {
+  return messagePage({
+    status: 404,
+    headers: { "cache-control": "no-store" },
+    title: "Page not found",
+    text: "There is nothing at this address. The resume and all of its themes are a click away.",
+    links: [
+      { href: "/", label: "View the resume" },
+      { href: THEMES_PREFIX, label: "Browse themes" },
+    ],
+  });
+}
+
+// A small standalone page for errors: what happened and where to go next. All
+// text comes from the Worker itself — nothing from the request is echoed.
+function messagePage(m: {
+  status: number;
+  headers: Record<string, string>;
+  title: string;
+  text: string;
+  hint?: string;
+  links: { href: string; label: string }[];
+}): Response {
+  const links = m.links
+    .map((l, i) => `<a${i === 0 ? ' class="primary"' : ""} href="${escapeHtml(l.href)}">${escapeHtml(l.label)}</a>`)
+    .join("");
   const body = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <link rel="icon" href="data:image/svg+xml,${encodeURIComponent(FAVICON_SVG)}">
-  <title>Page not found — Aswin</title>
+  <title>${escapeHtml(m.title)} — Aswin</title>
   <meta name="robots" content="noindex">
   <style>
     body { margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center;
@@ -583,17 +663,17 @@ function notFound(): Response {
       box-shadow:0 2px 10px rgba(22,33,90,.08); text-align:center; }
     .code { font-size:13px; font-weight:700; letter-spacing:2px; color:#5b6172; }
     h1 { margin:8px 0 10px; font-size:24px; color:#16215a; }
-    p { margin:0 0 22px; color:#5b6172; line-height:1.5; }
-    .go { display:flex; gap:10px; justify-content:center; flex-wrap:wrap; }
+    p { margin:0 0 14px; color:#5b6172; line-height:1.5; }
+    .go { display:flex; gap:10px; justify-content:center; flex-wrap:wrap; margin-top:22px; }
     a { padding:10px 16px; border-radius:7px; font-weight:700; font-size:14px; text-decoration:none;
       color:#16215a; border:1px solid #c5cad8; }
     a.primary { background:#16215a; border-color:#16215a; color:#fff; }
     a:hover { filter:brightness(1.1); }
     a:focus-visible { outline:2px solid #c9a86b; outline-offset:2px; }
   </style></head><body>
-  <main><div class="code">404</div><h1>Page not found</h1>
-  <p>There is nothing at this address. The resume and all of its themes are a click away.</p>
-  <div class="go"><a class="primary" href="/">View the resume</a><a href="${THEMES_PREFIX}">Browse themes</a></div>
+  <main><div class="code">${m.status}</div><h1>${escapeHtml(m.title)}</h1>
+  <p>${escapeHtml(m.text)}</p>${m.hint ? `<p>${escapeHtml(m.hint)}</p>` : ""}
+  <div class="go">${links}</div>
   </main></body></html>`;
-  return htmlResponse(body, { status: 404, headers: { "cache-control": "no-store" } });
+  return htmlResponse(body, { status: m.status, headers: m.headers });
 }

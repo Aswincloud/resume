@@ -81,3 +81,20 @@ test('non-GET methods are rejected with 405 and an Allow header', async ({ reque
   expect(resp.status()).toBe(405);
   expect(resp.headers().allow).toBe('GET, HEAD');
 });
+
+test('link-preview and structured metadata point at real resources', async ({ request, baseURL }) => {
+  const origin = new URL(baseURL).origin;
+  const html = await (await request.get('/themes/bauhaus')).text();
+
+  const image = html.match(/<meta property="og:image" content="([^"]+)"/)?.[1];
+  expect(image).toMatch(new RegExp(`^${origin}/assets/photo-[0-9a-f]{16}\\.(png|jpg)$`));
+  expect((await request.get(image)).status()).toBe(200);
+
+  const json = html.match(/<script type="application\/ld\+json">([^<]+)<\/script>/)?.[1];
+  const person = JSON.parse(json);
+  expect(person['@type']).toBe('Person');
+  expect(person.url).toBe(`${origin}/`);
+  expect(person.image).toBe(image);
+  // Profile links are taken from the theme's own contact block.
+  expect(person.sameAs).toEqual(['https://github.com/Aswincloud', 'https://linkedin.com/in/aswin4122001']);
+});
