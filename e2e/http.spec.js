@@ -1,0 +1,83 @@
+/**
+ * @file e2e/http.spec.js
+ * @description HTTP-level behaviour of the Worker (headers, caching, error
+ * responses), checked with plain requests against `wrangler dev`.
+ */
+import { test, expect } from '@playwright/test';
+
+const PAGES = ['/', '/themes', '/themes/bauhaus', '/favicon.ico', '/no-such-page'];
+
+test('every response carries the baseline security headers', async ({ request }) => {
+  for (const path of PAGES) {
+    const h = (await request.get(path)).headers();
+    expect(h['x-content-type-options'], path).toBe('nosniff');
+    expect(h['referrer-policy'], path).toBe('strict-origin-when-cross-origin');
+    expect(h['permissions-policy'], path).toContain('camera=()');
+    expect(h['content-security-policy'], path).toContain("frame-ancestors 'self'");
+  }
+});
+
+test('HTML responses also restrict base-uri, forms and plugins', async ({ request }) => {
+  for (const path of ['/', '/themes', '/themes/bauhaus', '/no-such-page']) {
+    const csp = (await request.get(path)).headers()['content-security-policy'];
+    for (const directive of ["base-uri 'self'", "form-action 'self'", "object-src 'none'"]) {
+      expect(csp, path).toContain(directive);
+    }
+  }
+});
+
+test('pages are small: the photo is a separate, immutable asset', async ({ request }) => {
+  const page = await request.get('/');
+  const html = await page.text();
+  expect(html).not.toMatch(/data:image\/(png|jpeg)/);
+  expect(html.length).toBeLessThan(150_000);
+
+  const src = html.match(/src="(\/assets\/photo-[0-9a-f]{16}\.[a-z]+)"/)?.[1];
+  expect(src).toBeTruthy();
+  const photo = await request.get(src);
+  expect(photo.status()).toBe(200);
+  expect(photo.headers()['content-type']).toMatch(/^image\/(png|jpeg)$/);
+  expect(photo.headers()['cache-control']).toContain('immutable');
+  expect((await photo.body()).length).toBeGreaterThan(10_000);
+
+  // Only the current hash exists; anything else under /assets/ is a 404.
+  expect((await request.get('/assets/photo-0000000000000000.png')).status()).toBe(404);
+});
+
+test('conditional requests revalidate with 304', async ({ request }) => {
+  const first = await request.get('/themes/bauhaus');
+  const etag = first.headers().etag;
+  expect(etag).toMatch(/^"web-[0-9a-f]{16}"$/);
+
+  // Exact, weak (as rewritten by a compressing proxy), in a list, and "*".
+  for (const value of [etag, `W/${etag}`, `"something-else", W/${etag}`, '*']) {
+    const again = await request.get('/themes/bauhaus', { headers: { 'if-none-match': value } });
+    expect(again.status(), value).toBe(304);
+    expect(again.headers().etag).toBe(etag);
+  }
+  const stale = await request.get('/themes/bauhaus', { headers: { 'if-none-match': '"web-0000000000000000"' } });
+  expect(stale.status()).toBe(200);
+
+  // Each theme page has its own tag.
+  expect((await request.get('/')).headers().etag).not.toBe(etag);
+});
+
+test('unknown paths get a helpful 404 page', async ({ request }) => {
+  for (const path of ['/no-such-page', '/themes/no-such-theme', '/themes/bauhaus/extra/bits']) {
+    const resp = await request.get(path);
+    expect(resp.status(), path).toBe(404);
+    expect(resp.headers()['content-type']).toContain('text/html');
+    const html = await resp.text();
+    expect(html).toContain('Page not found');
+    expect(html).toContain('href="/"');
+    expect(html).toContain('href="/themes"');
+    // The requested path is never echoed back into the page.
+    expect(html).not.toContain('no-such');
+  }
+});
+
+test('non-GET methods are rejected with 405 and an Allow header', async ({ request }) => {
+  const resp = await request.post('/', { data: 'x' });
+  expect(resp.status()).toBe(405);
+  expect(resp.headers().allow).toBe('GET, HEAD');
+});
