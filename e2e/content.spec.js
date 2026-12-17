@@ -30,14 +30,19 @@ const source = read('resume.html');
 const sourceText = visibleText(source);
 // Job titles and date ranges as written in resume.html's Experience section.
 const facts = [...source.matchAll(/<span class="(?:title|meta)">([^<]+)<\/span>/g)].map((m) => m[1].trim());
+// The Profile paragraph opens with the seniority ("Senior software engineer
+// working …"), so its first sentence is checked too.
+const summary = source.slice(source.indexOf('class="summary">') + 'class="summary">'.length);
+facts.push(visibleText(`<body>${summary.slice(0, summary.indexOf('. ') + 1)}`).trim());
 
 test('resume.html exposes the facts the themes are checked against', () => {
-  expect(facts.length).toBeGreaterThanOrEqual(4);
+  expect(facts.length).toBeGreaterThanOrEqual(5);
+  expect(facts.at(-1)).toMatch(/^\S.{20,}\.$/);
   expect(links(source).length).toBeGreaterThanOrEqual(5);
 });
 
 for (const file of themeFiles) {
-  test(`${file} matches resume.html on job titles, dates and links`, () => {
+  test(`${file} matches resume.html on job titles, dates, profile opening and links`, () => {
     const html = read(file);
     const text = visibleText(html);
     for (const fact of facts) {
