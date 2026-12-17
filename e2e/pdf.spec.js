@@ -29,3 +29,18 @@ test('build.sh produces a non-empty PDF', async () => {
   expect(bytes.subarray(0, 5).toString('latin1')).toBe('%PDF-');
   expect(bytes.subarray(-1024).toString('latin1')).toContain('%%EOF');
 });
+
+test('build.sh renders a theme file with its photo', async () => {
+  test.setTimeout(90_000);
+  rmSync(pdfPath, { force: true });
+  execFileSync('bash', [join(root, 'build.sh'), join(root, 'themes', '07-bauhaus.html')], {
+    cwd: root,
+    env: { ...process.env, BROWSER: chromium.executablePath() },
+    stdio: 'pipe',
+    timeout: 80_000,
+  });
+  expect(readFileSync(pdfPath).subarray(0, 5).toString('latin1')).toBe('%PDF-');
+  // The photo is by far the largest thing in the file: without it (it used to
+  // resolve relative to themes/ and go missing) the PDF is well under 100 KB.
+  expect(statSync(pdfPath).size).toBeGreaterThan(300_000);
+});

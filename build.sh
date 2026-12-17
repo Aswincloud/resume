@@ -44,7 +44,19 @@ else
   fi
 fi
 
+SRC_DIR="$(cd "$(dirname "$SRC")" && pwd)"
+PAGE="$SRC_DIR/$(basename "$SRC")"
+# Themes reference the photo as a sibling file ("photo.jpg"), which only
+# resolves next to this script. Render anything that lives elsewhere (i.e.
+# themes/*.html) from a temporary copy here, or the PDF has no photo.
+if [[ "$SRC_DIR" != "$DIR" ]]; then
+  TMP="$(mktemp "$DIR/.build-preview.XXXXXX.html")"
+  trap 'rm -f "$TMP"' EXIT
+  cp "$PAGE" "$TMP"
+  PAGE="$TMP"
+fi
+
 "$BROWSER" --headless --no-sandbox --disable-gpu --no-margins \
   --print-to-pdf="$DIR/Aswin_Resume.pdf" --print-to-pdf-no-header \
-  "file://$(cd "$(dirname "$SRC")" && pwd)/$(basename "$SRC")"
+  "file://$PAGE"
 echo "Built $DIR/Aswin_Resume.pdf"
