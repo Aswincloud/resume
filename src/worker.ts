@@ -39,20 +39,62 @@ function pdfPath(t: EmbeddedTheme): string {
   return t.isDefault ? `/${PDF_FILENAME}` : `${THEMES_PREFIX}/${t.id}/${PDF_FILENAME}`;
 }
 
-// The self-contained HTML for a theme: @font-face rules injected at the top of
-// its <style>, photo inlined as a data URI. Memoised per isolate — the photo is
-// ~1.6 MB base64, so this is not free, but it is done once per theme.
+// A theme with the @font-face rules injected at the top of its <style> and the
+// photo reference pointed at `photoSrc`.
+function splice(t: EmbeddedTheme, photoSrc: string): string {
+  return t.html
+    .replace("<style>", `<style>${BUNDLE.fontFaceCss}`)
+    .split('src="photo.jpg"')
+    .join(`src="${photoSrc}"`);
+}
+
+// The fully self-contained HTML for a theme, photo inlined as a data URI. This
+// is what Browser Run prints and what the PDF cache key is derived from.
+// Memoised per isolate — the photo is ~1.6 MB base64, so this is not free, but
+// it is done once per theme.
 const renderable = new Map<string, string>();
 function themeHtml(t: EmbeddedTheme): string {
   let html = renderable.get(t.id);
   if (html === undefined) {
-    html = t.html
-      .replace("<style>", `<style>${BUNDLE.fontFaceCss}`)
-      .split('src="photo.jpg"')
-      .join(`src="${BUNDLE.photoDataUri}"`);
+    html = splice(t, BUNDLE.photoDataUri);
     renderable.set(t.id, html);
   }
   return html;
+}
+
+function hex(digest: ArrayBuffer, bytes: number): string {
+  return [...new Uint8Array(digest)]
+    .slice(0, bytes)
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+// The photo as its own resource for the web pages. Inlining it made every page
+// view — and every theme switch — a ~1.7 MB download; served from a
+// content-hashed URL it is fetched once and cached for good, and the pages
+// themselves shrink to a few tens of KB. (PDF rendering still uses the inlined
+// copy via themeHtml, so nothing changes there.)
+const ASSETS_PREFIX = "/assets/";
+const PHOTO_EXT: Record<string, string> = { "image/png": "png", "image/jpeg": "jpg" };
+interface PhotoAsset {
+  path: string;
+  mime: string;
+  bytes: Uint8Array<ArrayBuffer>;
+}
+let photo: Promise<PhotoAsset> | undefined;
+function photoAsset(): Promise<PhotoAsset> {
+  photo ??= (async () => {
+    // "data:<mime>;base64,<payload>" — written by scripts/embed.mjs.
+    const uri = BUNDLE.photoDataUri;
+    const comma = uri.indexOf(",");
+    const mime = uri.slice("data:".length, uri.indexOf(";"));
+    const bin = atob(uri.slice(comma + 1));
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const hash = hex(await crypto.subtle.digest("SHA-256", bytes), 8);
+    return { path: `${ASSETS_PREFIX}photo-${hash}.${PHOTO_EXT[mime] ?? "img"}`, mime, bytes };
+  })();
+  return photo;
 }
 
 // Short, stable content hash of a theme's final HTML → cache key. A resume
@@ -63,12 +105,7 @@ function contentHash(t: EmbeddedTheme): Promise<string> {
   if (!p) {
     p = crypto.subtle
       .digest("SHA-256", new TextEncoder().encode(themeHtml(t)))
-      .then((digest) =>
-        [...new Uint8Array(digest)]
-          .slice(0, 8)
-          .map((b) => b.toString(16).padStart(2, "0"))
-          .join(""),
-      );
+      .then((digest) => hex(digest, 8));
     hashes.set(t.id, p);
   }
   return p;
@@ -92,6 +129,16 @@ class BrowserUnavailable extends Error {
   }
 }
 
+// Did Browser Run turn a launch down for quota reasons? @cloudflare/puppeteer
+// reports the HTTP status as "… code: 429: message: …". Look for that exact
+// marker, not a bare "429": other launch failures carry arbitrary text (process
+// ids, timestamps) that contains those digits by chance, and were then reported
+// as the daily cap with a one-hour Retry-After.
+function isRateLimited(err: unknown): boolean {
+  const text = String(err).toLowerCase();
+  return text.includes("code: 429") || text.includes("rate limit") || text.includes("time limit");
+}
+
 // Browser Run meters two things on Workers Free: new browsers (1 every 20 s,
 // 3 concurrent) and total browser time (10 min per UTC day). Every render
 // therefore launches a fresh browser and closes it the moment the PDF is out —
@@ -112,7 +159,7 @@ async function launchBrowser(env: Env): Promise<Browser> {
         lastErr = err;
         // Launch budget said yes but Browser Run still refused: that is the
         // daily time cap, which no amount of waiting inside this request fixes.
-        if (limits && /429|rate limit|time limit/i.test(String(err))) {
+        if (limits && isRateLimited(err)) {
           const used = (limits as { usedBrowserTimeSeconds?: number }).usedBrowserTimeSeconds;
           throw new BrowserUnavailable(
             `Browser Run refused a launch with budget available (${String(err)}); daily browser time used: ${used ?? "?"}s`,
@@ -172,6 +219,19 @@ async function getPdf(
 
 const REVALIDATE = "public, max-age=60, must-revalidate";
 
+// Does the request's If-None-Match cover `etag`? The header is a list, may be
+// "*", and intermediaries (Cloudflare's compression among them) hand our tags
+// back in weak form — W/"…" — so an exact string compare misses most real
+// revalidations. If-None-Match uses weak comparison (RFC 9110 §13.1.2).
+function etagMatches(request: Request, etag: string): boolean {
+  const header = request.headers.get("if-none-match");
+  if (!header) return false;
+  return header.split(",").some((raw) => {
+    const tag = raw.trim();
+    return tag === "*" || tag === etag || tag === `W/${etag}`;
+  });
+}
+
 function notModified(etag: string): Response {
   return new Response(null, { status: 304, headers: { etag, "cache-control": REVALIDATE } });
 }
@@ -193,13 +253,55 @@ function route(path: string): { theme: EmbeddedTheme; kind: "page" | "pdf" } | n
   return null;
 }
 
+// Sent on every response. The site is static and takes no input, so this is
+// defence in depth: no MIME sniffing, no full URLs in cross-site referrers, no
+// device APIs, and only aswincloud.com sites may frame it (clickjacking).
+const FRAME_ANCESTORS = "frame-ancestors 'self' https://aswincloud.com https://*.aswincloud.com";
+const SECURITY_HEADERS: Record<string, string> = {
+  "x-content-type-options": "nosniff",
+  "referrer-policy": "strict-origin-when-cross-origin",
+  "permissions-policy": "camera=(), geolocation=(), microphone=(), payment=(), usb=()",
+  "content-security-policy": FRAME_ANCESTORS,
+};
+// HTML documents additionally refuse <base> hijacking, plugins and form posts
+// elsewhere. Scripts and styles are deliberately not restricted here: the pages
+// rely on inline ones (ours, each theme's, and Cloudflare's own injections).
+const HTML_CSP = `base-uri 'self'; form-action 'self'; object-src 'none'; ${FRAME_ANCESTORS}`;
+
+function htmlResponse(body: string, init: { status?: number; headers?: Record<string, string> } = {}): Response {
+  return new Response(body, {
+    status: init.status,
+    headers: { "content-type": "text/html; charset=utf-8", "content-security-policy": HTML_CSP, ...init.headers },
+  });
+}
+
 export default {
+  async fetch(request, env, ctx): Promise<Response> {
+    const response = await routes.fetch(request, env, ctx);
+    for (const [name, value] of Object.entries(SECURITY_HEADERS)) {
+      if (!response.headers.has(name)) response.headers.set(name, value);
+    }
+    return response;
+  },
+} satisfies ExportedHandler<Env>;
+
+const routes = {
   async fetch(request, env, ctx): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname;
 
     if (request.method !== "GET" && request.method !== "HEAD") {
-      return new Response("Method Not Allowed", { status: 405 });
+      return new Response("Method Not Allowed", { status: 405, headers: { allow: "GET, HEAD" } });
+    }
+
+    // The photo, for the web pages. The hash in the path is the cache key, so
+    // it can be cached forever; a new photo gets a new URL.
+    if (path.startsWith(ASSETS_PREFIX)) {
+      const asset = await photoAsset();
+      if (path !== asset.path) return notFound();
+      return new Response(asset.bytes, {
+        headers: { "content-type": asset.mime, "cache-control": "public, max-age=31536000, immutable" },
+      });
     }
 
     // Favicon (also referenced inline in the page <head>). Served as SVG.
@@ -214,52 +316,70 @@ export default {
 
     // Index of every theme, with links to the page and PDF of each.
     if (path === THEMES_PREFIX || path === `${THEMES_PREFIX}/`) {
-      return new Response(galleryPage(), {
-        headers: { "content-type": "text/html; charset=utf-8", "cache-control": REVALIDATE },
-      });
+      return htmlResponse(galleryPage(), { headers: { "cache-control": REVALIDATE } });
     }
 
     const r = route(path);
-    if (!r) return new Response("Not found", { status: 404 });
+    if (!r) return notFound();
 
     // The resume itself, served as a real HTML page (same source the PDF is
     // rendered from → identical look, but selectable text + SEO + responsive).
     if (r.kind === "page") {
-      const hash = await contentHash(r.theme);
-      // The web chrome (top bar, theme list) is part of the page, so it must be
-      // part of the tag too — adding a theme changes every page's picker.
-      const etag = `"web-${hash}-${THEMES.length}"`;
-      if (request.headers.get("if-none-match") === etag) return notModified(etag);
-      return new Response(webPage(r.theme), {
-        headers: { "content-type": "text/html; charset=utf-8", etag, "cache-control": REVALIDATE },
-      });
+      // The tag is a hash of the bytes actually sent, so it covers the web
+      // chrome (top bar, theme list, injected scripts) as well as the theme: a
+      // change to either invalidates cached copies.
+      const body = webPage(r.theme, url.origin, (await photoAsset()).path);
+      const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(body));
+      const etag = `"web-${hex(digest, 8)}"`;
+      if (etagMatches(request, etag)) return notModified(etag);
+      return htmlResponse(body, { headers: { etag, "cache-control": REVALIDATE } });
     }
 
     // The PDF: view inline (default) or force download (?download).
+    // ETag is the content hash: when the theme's HTML changes the hash changes,
+    // so caches revalidate and pick up the new render immediately instead of
+    // serving a stale copy for the full max-age. A client that already holds
+    // this version is answered before KV or Browser Run are touched.
+    const hash = await contentHash(r.theme);
+    const etag = `"${hash}"`;
+    if (etagMatches(request, etag)) return notModified(etag);
+
     let pdf: Uint8Array;
-    let hash: string;
     try {
-      ({ pdf, hash } = await getPdf(env, ctx, r.theme));
+      ({ pdf } = await getPdf(env, ctx, r.theme));
     } catch (err) {
       // Include the account's Browser Run limits so a refused launch is
       // diagnosable from the log alone.
       const limits = await puppeteer.limits(env.BROWSER).catch(() => undefined);
       console.log(JSON.stringify({ msg: "pdf render failed", theme: r.theme.id, err: String(err), limits }));
-      if (err instanceof BrowserUnavailable) {
-        return new Response(
-          "PDF rendering is temporarily unavailable: the site's daily rendering budget is in use. " +
-            "Please try again in a little while, or view the resume in the browser instead.",
-          { status: 503, headers: { "retry-after": String(err.retryAfter), "cache-control": "no-store" } },
-        );
+      const busy = err instanceof BrowserUnavailable;
+      const status = busy ? 503 : 502;
+      const headers: Record<string, string> = { "cache-control": "no-store" };
+      if (busy) headers["retry-after"] = String(err.retryAfter);
+      const text = busy
+        ? "PDF rendering is temporarily unavailable: the site's daily rendering budget is in use. " +
+          "Please try again in a little while, or view the resume in the browser instead."
+        : "Failed to render PDF.";
+      // Someone who clicked "PDF" in a browser gets a page with a way forward;
+      // scripts and other clients keep the plain-text body.
+      if ((request.headers.get("accept") ?? "").includes("text/html")) {
+        return messagePage({
+          status,
+          headers,
+          title: "PDF not available right now",
+          text: busy
+            ? "The PDF for this theme has not been generated yet and the site's rendering budget is in use. " +
+              "Please try again in a little while."
+            : "Something went wrong while generating this PDF. Please try again in a little while.",
+          hint: "In the meantime, open the resume and use your browser's Print → Save as PDF: the page is laid out for A4.",
+          links: [
+            { href: pagePath(r.theme), label: "View the resume" },
+            { href: THEMES_PREFIX, label: "Browse themes" },
+          ],
+        });
       }
-      return new Response("Failed to render PDF.", { status: 502 });
+      return new Response(text, { status, headers });
     }
-
-    // ETag is the content hash: when the theme's HTML changes the hash changes,
-    // so caches revalidate and pick up the new render immediately instead of
-    // serving a stale copy for the full max-age.
-    const etag = `"${hash}"`;
-    if (request.headers.get("if-none-match") === etag) return notModified(etag);
 
     const disposition = url.searchParams.has("download")
       ? `attachment; filename="${PDF_FILENAME}"`
@@ -306,6 +426,8 @@ const TOPBAR_CSS = `
     #topbar #dl { background:#c9a86b; color:#151a26; font-weight:700;
       padding:9px 14px; border-radius:7px; white-space:nowrap; }
     #topbar #dl:hover { filter:brightness(1.05); }
+    #topbar a:focus-visible, #topbar select:focus-visible { outline:2px solid #fff;
+      outline-offset:2px; }
     @media (max-width:720px) {
       #topbar .who span, #topbar .pick label, #topbar .arrow { display:none; }
       #topbar select { max-width:160px; }
@@ -322,24 +444,46 @@ function topBar(current: EmbeddedTheme): string {
   const prev = THEMES[(i - 1 + THEMES.length) % THEMES.length];
   const next = THEMES[(i + 1) % THEMES.length];
   return (
-    `<div id="topbar">` +
+    `<div id="topbar" role="navigation" aria-label="Resume themes and download">` +
     `<a class="who" href="${THEMES_PREFIX}" title="All themes">Aswin<span>Senior Software Engineer</span></a>` +
     `<div class="pick">` +
     `<a class="arrow" href="${escapeHtml(pagePath(prev))}" title="Previous theme: ${escapeHtml(prev.name)}" aria-label="Previous theme">&#8249;</a>` +
     `<label for="theme">Theme</label>` +
-    `<select id="theme" aria-label="Theme" onchange="location.href=this.value">${options}</select>` +
+    `<select id="theme" aria-label="Theme" autocomplete="off" onchange="location.href=this.value">${options}</select>` +
     `<a class="arrow" href="${escapeHtml(pagePath(next))}" title="Next theme: ${escapeHtml(next.name)}" aria-label="Next theme">&#8250;</a>` +
     `</div>` +
-    `<a id="dl" href="${escapeHtml(pdfPath(current))}?download">&#8595; PDF</a>` +
+    `<a id="dl" href="${escapeHtml(pdfPath(current))}?download" aria-label="Download PDF">&#8595; PDF</a>` +
     `</div>`
   );
+}
+
+// schema.org description of the person the resume is about, for search engines.
+// The profile links are read from the theme's own contact block, so they cannot
+// drift from what the page shows.
+function personJsonLd(theme: EmbeddedTheme, origin: string, photoSrc: string): string {
+  const sameAs = new Set<string>();
+  for (const part of theme.html.split('href="').slice(1)) {
+    const href = part.slice(0, part.indexOf('"'));
+    if (href.startsWith("https://github.com/") || href.startsWith("https://linkedin.com/in/")) sameAs.add(href);
+  }
+  const person = {
+    "@context": "https://schema.org",
+    "@type": "Person",
+    name: "Aswin",
+    jobTitle: "Senior Software Engineer",
+    url: `${origin}/`,
+    image: origin + photoSrc,
+    sameAs: [...sameAs],
+  };
+  // "<" never appears literally, so the JSON cannot close the <script> early.
+  return JSON.stringify(person).replace(/</g, "\\u003c");
 }
 
 // Turn a print-oriented theme into a web page: add page metadata, the fixed
 // top bar with the theme picker, and screen-only styling. Everything injected
 // is scoped to @media screen, so it can never affect the PDF (which is
 // rendered from the untouched theme HTML with print emulation).
-function webPage(theme: EmbeddedTheme): string {
+function webPage(theme: EmbeddedTheme, origin: string, photoSrc: string): string {
   const title = theme.isDefault
     ? "Aswin — Senior Software Engineer · Resume"
     : `Aswin — Senior Software Engineer · Resume (${theme.name})`;
@@ -377,6 +521,12 @@ function webPage(theme: EmbeddedTheme): string {
   <meta property="og:title" content="Aswin — Senior Software Engineer">
   <meta property="og:description" content="Resume — senior AI-accelerator software engineer.">
   <meta property="og:type" content="profile">
+  <meta property="og:url" content="${escapeHtml(origin)}/">
+  <meta property="og:image" content="${escapeHtml(origin + photoSrc)}">
+  <meta property="og:image:alt" content="Portrait of Aswin">
+  <meta name="twitter:card" content="summary">
+  <script type="application/ld+json">${personJsonLd(theme, origin, photoSrc)}</script>
+  <link rel="canonical" href="${escapeHtml(origin)}/">
   <style>
   @media screen {
     html { background:#e9ecf3; width:auto !important; }
@@ -407,19 +557,26 @@ function webPage(theme: EmbeddedTheme): string {
     `<script defer src="${CHATWOOT_BASE_URL}/packs/js/sdk.js" onload=` +
     `'window.chatwootSDK.run({websiteToken:"${CHATWOOT_WEBSITE_TOKEN}",baseUrl:"${CHATWOOT_BASE_URL}"})'></script>`;
 
-  // Left/right arrow keys step through themes.
+  // Left/right arrow keys step through themes. Plain presses only: with a
+  // modifier they belong to the browser (Alt+Left is Back, Shift+arrows
+  // extend a text selection).
   const i = THEMES.indexOf(theme);
   const prev = pagePath(THEMES[(i - 1 + THEMES.length) % THEMES.length]);
   const next = pagePath(THEMES[(i + 1) % THEMES.length]);
   const keys =
-    `<script>addEventListener("keydown",function(e){if(e.target&&/^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName))return;` +
-    `if(e.key==="ArrowLeft")location.href=${JSON.stringify(prev)};else if(e.key==="ArrowRight")location.href=${JSON.stringify(next)};});</script>`;
+    `<script>addEventListener("keydown",function(e){if(e.defaultPrevented||e.altKey||e.ctrlKey||e.metaKey||e.shiftKey)return;` +
+    `var t=e.target;if(t&&(t.isContentEditable||/^(INPUT|SELECT|TEXTAREA)$/.test(t.tagName)))return;` +
+    `if(e.key==="ArrowLeft")location.href=${JSON.stringify(prev)};else if(e.key==="ArrowRight")location.href=${JSON.stringify(next)};});` +
+    // Coming Back to a page, the browser restores the picker to whatever was
+    // last chosen on it — i.e. the theme just left, not the one on screen.
+    `addEventListener("pageshow",function(){var s=document.getElementById("theme");` +
+    `if(s)s.value=${JSON.stringify(pagePath(theme))};});</script>`;
 
   // Order matters: do the <body> injection on the RAW theme first, so the
   // string can only match the real body tag — not a literal "<body>" that
   // appears inside a CSS comment in the head we inject below. (embed.mjs
   // guarantees each theme has exactly one literal <head>, <body>, <style>.)
-  let out = themeHtml(theme).replace(
+  let out = splice(theme, photoSrc).replace(
     "<body>",
     `<body>${topBar(theme)}${chatWidget}${keys}${theme.isDefault ? "" : fitScript}`,
   );
@@ -435,7 +592,7 @@ function galleryPage(): string {
       `<li><a class="card" href="${escapeHtml(pagePath(t))}">` +
       `<div class="n">${escapeHtml(t.name)}${t.isDefault ? ' <span class="tag">default</span>' : ""}</div>` +
       `<div class="d">${escapeHtml(t.description)}</div></a>` +
-      `<a class="pdf" href="${escapeHtml(pdfPath(t))}">PDF</a></li>`,
+      `<a class="pdf" href="${escapeHtml(pdfPath(t))}" aria-label="${escapeHtml(t.name)} PDF">PDF</a></li>`,
   ).join("");
   return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -454,12 +611,69 @@ function galleryPage(): string {
     .card { flex:1; padding:14px 16px; color:inherit; text-decoration:none; }
     .card:hover { background:#f6f7fb; }
     .n { font-weight:700; font-size:15px; }
-    .tag { font-size:10px; text-transform:uppercase; letter-spacing:1px; color:#fff; background:#c9a86b; border-radius:4px; padding:2px 6px; vertical-align:middle; margin-left:6px; }
+    .tag { font-size:10px; text-transform:uppercase; letter-spacing:1px; color:#151a26; background:#c9a86b; border-radius:4px; padding:2px 6px; vertical-align:middle; margin-left:6px; }
     .d { color:#5b6172; font-size:13px; line-height:1.45; margin-top:4px; }
     .pdf { display:flex; align-items:center; padding:0 14px; color:#16215a; font-weight:700; text-decoration:none; border-left:1px solid #e2e5ec; font-size:13px; }
     .pdf:hover { background:#f6f7fb; }
+    a:focus-visible { outline:2px solid #16215a; outline-offset:-2px; }
+    header a:focus-visible { outline-color:#fff; outline-offset:2px; }
   </style></head><body>
   <header><h1>Aswin — Resume themes</h1><a href="/">← Back to resume</a></header>
   <main><p class="lead">${THEMES.length} layouts of the same resume. Pick one to view it; every theme has its own PDF.</p>
   <ul>${cards}</ul></main></body></html>`;
+}
+
+// Anything that is not a route. A page rather than a bare "Not found" so a
+// mistyped or outdated link (a renamed theme, say) still leads somewhere.
+function notFound(): Response {
+  return messagePage({
+    status: 404,
+    headers: { "cache-control": "no-store" },
+    title: "Page not found",
+    text: "There is nothing at this address. The resume and all of its themes are a click away.",
+    links: [
+      { href: "/", label: "View the resume" },
+      { href: THEMES_PREFIX, label: "Browse themes" },
+    ],
+  });
+}
+
+// A small standalone page for errors: what happened and where to go next. All
+// text comes from the Worker itself — nothing from the request is echoed.
+function messagePage(m: {
+  status: number;
+  headers: Record<string, string>;
+  title: string;
+  text: string;
+  hint?: string;
+  links: { href: string; label: string }[];
+}): Response {
+  const links = m.links
+    .map((l, i) => `<a${i === 0 ? ' class="primary"' : ""} href="${escapeHtml(l.href)}">${escapeHtml(l.label)}</a>`)
+    .join("");
+  const body = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" href="data:image/svg+xml,${encodeURIComponent(FAVICON_SVG)}">
+  <title>${escapeHtml(m.title)} — Aswin</title>
+  <meta name="robots" content="noindex">
+  <style>
+    body { margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center;
+      background:#e9ecf3; color:#1c2333; font-family:Arial,Helvetica,sans-serif; }
+    main { max-width:420px; margin:24px 16px; padding:32px 28px; background:#fff; border-radius:12px;
+      box-shadow:0 2px 10px rgba(22,33,90,.08); text-align:center; }
+    .code { font-size:13px; font-weight:700; letter-spacing:2px; color:#5b6172; }
+    h1 { margin:8px 0 10px; font-size:24px; color:#16215a; }
+    p { margin:0 0 14px; color:#5b6172; line-height:1.5; }
+    .go { display:flex; gap:10px; justify-content:center; flex-wrap:wrap; margin-top:22px; }
+    a { padding:10px 16px; border-radius:7px; font-weight:700; font-size:14px; text-decoration:none;
+      color:#16215a; border:1px solid #c5cad8; }
+    a.primary { background:#16215a; border-color:#16215a; color:#fff; }
+    a:hover { filter:brightness(1.1); }
+    a:focus-visible { outline:2px solid #c9a86b; outline-offset:2px; }
+  </style></head><body>
+  <main><div class="code">${m.status}</div><h1>${escapeHtml(m.title)}</h1>
+  <p>${escapeHtml(m.text)}</p>${m.hint ? `<p>${escapeHtml(m.hint)}</p>` : ""}
+  <div class="go">${links}</div>
+  </main></body></html>`;
+  return htmlResponse(body, { status: m.status, headers: m.headers });
 }

@@ -9,6 +9,7 @@
     "predeploy": "npm run embed",
     "deploy": "wrangler deploy",
     "types": "wrangler types",
+    "typecheck": "wrangler types && tsc --noEmit",
     "test:e2e": "playwright test"
   },
   "devDependencies": {

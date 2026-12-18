@@ -33,8 +33,13 @@ GET /themes/<id>/Aswin_Resume.pdf ─▶ Worker ─ splice fonts+photo into them
 Fonts are **subset + embedded** so Browser Run renders byte-for-byte what you see
 locally, independent of the render container's installed fonts. They and the
 photo are shipped once and spliced into a theme at request time rather than
-inlined into every theme at build time — the photo is ~1.2 MB and ten themes
-use it.
+inlined into every theme at build time — the photo is ~1.2 MB and every theme
+uses it.
+
+The HTML handed to Browser Run is fully self-contained (photo inlined as a data
+URI). The web pages instead load the photo from `/assets/photo-<hash>.<ext>`,
+a content-hashed URL cached as `immutable`, so a page is ~40 KB and switching
+themes does not re-download the photo.
 
 ## Themes
 
@@ -72,7 +77,8 @@ file yet, each theme carries its own copy of the text.
   photo into `themes.embedded.json`, and validates each theme's metadata.
 - `src/worker.ts` — the Worker: renders via Browser Run, caches in KV, serves the
   default theme at `/` and `/Aswin_Resume.pdf`, the others at `/themes/<id>`
-  and `/themes/<id>/Aswin_Resume.pdf`, and the index at `/themes`.
+  and `/themes/<id>/Aswin_Resume.pdf`, and the index at `/themes`. It also sets
+  the security headers (framing, referrer, permissions) on every response.
 - `wrangler.jsonc` — Worker config (browser binding, KV namespace, text-module rule).
 - `build.sh` — local-only: renders `resume.html` (or a theme file passed as the
   first argument) → `Aswin_Resume.pdf` with your own Chromium, for quick offline
@@ -87,6 +93,8 @@ committed.
 npm install
 npm run embed          # build themes.embedded.json (all themes + fonts + photo)
 npm run dev            # wrangler dev — local Worker (Browser Run runs remotely)
+npm run typecheck      # wrangler types + tsc --noEmit
+npm run test:e2e       # Playwright against a local wrangler dev
 npm run deploy         # embed + wrangler deploy
 ```
 
@@ -94,8 +102,8 @@ Deploys are wired through **Cloudflare Workers' Git integration**: push to `main
 deploys production (`resume.aswincloud.com`), and pull requests get their own
 preview URL automatically — no GitHub Actions for deploys.
 
-None of the GitHub Actions workflows build or deploy the resume. `e2e.yml` runs
-the Playwright smoke tests (`npm run test:e2e`) against a local `wrangler dev`,
+None of the GitHub Actions workflows build or deploy the resume. `e2e.yml`
+typechecks the Worker and runs the Playwright tests (`npm run test:e2e`) against a local `wrangler dev`,
 with all third-party requests stubbed, and checks that `build.sh` produces a
 PDF. The rest are org housekeeping (auto-approve, Dependabot auto-merge).
 

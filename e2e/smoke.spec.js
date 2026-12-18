@@ -28,9 +28,10 @@ test('key resume content is present', async ({ page }) => {
   for (const s of ['Profile', 'Experience', 'Projects']) {
     await expect(page.locator('.sec-title', { hasText: s })).toBeVisible();
   }
-  // The photo is spliced in by the Worker as a data: URI and must decode.
+  // The photo is served once from a content-hashed URL (not inlined into
+  // every page) and must decode.
   const photo = page.locator('img.photo');
-  await expect(photo).toHaveAttribute('src', /^data:image\//);
+  await expect(photo).toHaveAttribute('src', /^\/assets\/photo-[0-9a-f]{16}\.(png|jpg)$/);
   await expect.poll(() => photo.evaluate((img) => img.complete && img.naturalWidth)).toBeGreaterThan(0);
   // Top bar: download link points at the default theme's PDF route.
   await expect(page.locator('#dl')).toHaveAttribute('href', '/Aswin_Resume.pdf?download');
@@ -47,6 +48,34 @@ test('theme picker switches to another theme', async ({ page }) => {
   await expect(page).toHaveTitle(`${DEFAULT_TITLE} (Bauhaus / Bold Blocks)`);
   await expect(page.locator('#theme')).toHaveValue('/themes/bauhaus');
   await expect(page.locator('#dl')).toHaveAttribute('href', '/themes/bauhaus/Aswin_Resume.pdf?download');
+});
+
+test('arrow keys step through themes, but not with a modifier held', async ({ page }) => {
+  await page.goto('/');
+  // Alt+Left is the browser's Back shortcut; it must not be hijacked.
+  for (const combo of ['Alt+ArrowRight', 'Shift+ArrowRight', 'Control+ArrowLeft']) {
+    await page.keyboard.press(combo);
+  }
+  await page.waitForTimeout(300);
+  expect(new URL(page.url()).pathname).toBe('/');
+  await Promise.all([page.waitForURL('**/themes/swiss-minimal'), page.keyboard.press('ArrowRight')]);
+  await Promise.all([page.waitForURL((u) => u.pathname === '/'), page.keyboard.press('ArrowLeft')]);
+});
+
+test('picker shows the current theme after navigating Back', async ({ page }) => {
+  await page.goto('/');
+  await Promise.all([
+    page.waitForURL('**/themes/bauhaus'),
+    page.locator('#theme').selectOption('/themes/bauhaus'),
+  ]);
+  await page.goBack();
+  await expect(page).toHaveTitle(DEFAULT_TITLE);
+  await expect(page.locator('#theme')).toHaveValue('/');
+});
+
+test('theme pages point search engines at the canonical resume', async ({ page, baseURL }) => {
+  await page.goto('/themes/bauhaus');
+  await expect(page.locator('link[rel="canonical"]')).toHaveAttribute('href', `${new URL(baseURL).origin}/`);
 });
 
 test('themes gallery lists every theme', async ({ page }) => {

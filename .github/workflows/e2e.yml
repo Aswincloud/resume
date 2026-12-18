@@ -44,6 +44,9 @@ jobs:
       - name: Install test deps
         run: npm ci
 
+      - name: Typecheck the Worker
+        run: npm run typecheck
+
       - name: Install Playwright browser
         run: npx playwright install --with-deps chromium
 

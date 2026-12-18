@@ -1,5 +1,6 @@
 # Built artifacts — produced by CI and published to the "latest" GitHub release.
 Aswin_Resume.pdf
+.build-preview.*.html
 preview*.png
 photo.b64
 *.ppm
