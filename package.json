@@ -19,6 +19,6 @@
     "wrangler": "^4.176.0"
   },
   "dependencies": {
-    "@cloudflare/puppeteer": "^2.0.1"
+    "@cloudflare/puppeteer": "^3.0.0"
   }
 }
