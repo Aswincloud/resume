@@ -5,6 +5,7 @@
 //   {
 //     fontFaceCss: "<@font-face rules with base64 WOFF2>",
 //     photoDataUri: "data:image/jpeg;base64,...",
+//     webPhotoDataUri: "data:image/jpeg;base64,...",   (when photo.web.<hash>.jpg is current)
 //     themes: [ { id, name, description, file, isDefault, html }, ... ]
 //   }
 //
@@ -22,6 +23,7 @@
 // photo alone is ~1.2 MB, and ten themes use it. The Worker splices them into a
 // theme's HTML at request time (see src/worker.ts), so local and prod still
 // render byte-for-byte the same fonts, independent of the render container.
+import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync, readdirSync, existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join, basename } from "node:path";
@@ -51,6 +53,19 @@ const photoMime = photoBytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e
   ? "image/png"
   : "image/jpeg";
 const photoDataUri = `data:${photoMime};base64,${photoBytes.toString("base64")}`;
+
+// The web pages get a small JPEG copy of the photo (scripts/web-photo.mjs);
+// the PDFs keep the original. The copy's filename carries the hash of the
+// photo it was made from, so one made from an earlier photo is simply not
+// found here and the pages fall back to the full-size image.
+const photoHash = createHash("sha256").update(photoBytes).digest("hex").slice(0, 16);
+const webPhotoFile = `photo.web.${photoHash}.jpg`;
+let webPhotoDataUri;
+if (existsSync(join(root, webPhotoFile))) {
+  webPhotoDataUri = `data:image/jpeg;base64,${b64(webPhotoFile)}`;
+} else {
+  console.warn(`embed: ${webPhotoFile} not found — web pages will load the full-size photo. Run \`npm run photo\` to regenerate it.`);
+}
 
 function meta(html, name, file) {
   const re = new RegExp(`<meta\\s+name="${name}"\\s+content="([^"]*)"`, "i");
@@ -98,7 +113,7 @@ if (existsSync(themesDir)) {
   }
 }
 
-const out = JSON.stringify({ fontFaceCss, photoDataUri, themes });
+const out = JSON.stringify({ fontFaceCss, photoDataUri, webPhotoDataUri, themes });
 writeFileSync(join(root, "themes.embedded.json"), out);
 const kb = (Buffer.byteLength(out) / 1024).toFixed(1);
 console.log(`Wrote themes.embedded.json (${themes.length} theme${themes.length === 1 ? "" : "s"}, ${kb} KB)`);

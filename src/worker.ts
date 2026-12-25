@@ -80,8 +80,10 @@ function hex(digest: ArrayBuffer, bytes: number): string {
 // The photo as its own resource for the web pages. Inlining it made every page
 // view — and every theme switch — a ~1.7 MB download; served from a
 // content-hashed URL it is fetched once and cached for good, and the pages
-// themselves shrink to a few tens of KB. (PDF rendering still uses the inlined
-// copy via themeHtml, so nothing changes there.)
+// themselves shrink to a few tens of KB. The pages get the web-sized copy when
+// the bundle has one (~40 KB instead of ~1.2 MB; they show it at a couple of
+// hundred pixels). PDF rendering still uses the full-size inlined original via
+// themeHtml, so nothing changes there.
 const ASSETS_PREFIX = "/assets/";
 const PHOTO_EXT: Record<string, string> = { "image/png": "png", "image/jpeg": "jpg" };
 interface PhotoAsset {
@@ -93,7 +95,7 @@ let photo: Promise<PhotoAsset> | undefined;
 function photoAsset(): Promise<PhotoAsset> {
   photo ??= (async () => {
     // "data:<mime>;base64,<payload>" — written by scripts/embed.mjs.
-    const uri = BUNDLE.photoDataUri;
+    const uri = BUNDLE.webPhotoDataUri ?? BUNDLE.photoDataUri;
     const comma = uri.indexOf(",");
     const mime = uri.slice("data:".length, uri.indexOf(";"));
     const bin = atob(uri.slice(comma + 1));

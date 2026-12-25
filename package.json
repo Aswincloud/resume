@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "embed": "node scripts/embed.mjs",
+    "photo": "node scripts/web-photo.mjs",
     "prebuild": "npm run embed",
     "dev": "npm run embed && wrangler dev",
     "predeploy": "npm run embed",

@@ -13,6 +13,9 @@ declare module "*.embedded.json" {
   export interface ThemeBundle {
     fontFaceCss: string;
     photoDataUri: string;
+    // Small JPEG copy for the web pages; absent when it has not been
+    // regenerated for the current photo (see scripts/web-photo.mjs).
+    webPhotoDataUri?: string;
     themes: EmbeddedTheme[];
   }
   const bundle: ThemeBundle;
