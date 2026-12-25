@@ -30,6 +30,9 @@ li{font-size:12.5px;line-height:1.55;margin-bottom:5px;color:#4a423a}
 .sk b{color:#2b2621}
 .edu{font-size:12.5px;line-height:1.55}
 .certs li{margin-bottom:4px}
+/* Two pages in print: keep the sheet padding at the top and bottom of both,
+   paint the paper to the edge of the last one, and never cut an entry in half. */
+@media print{html{background:#fbf6ef}.sheet{-webkit-box-decoration-break:clone;box-decoration-break:clone}.job li,.proj,.sk,.edu,.summary{break-inside:avoid}h2{break-after:avoid}}
 </style></head><body><div class="sheet" role="main">
 <div class="name" role="heading" aria-level="1">ASWIN</div><div class="role">Senior Software Engineer</div>
 <div class="contacts"><span>📞 +91 6380157944</span><a href="mailto:aswin@aswincloud.com">✉️ aswin@aswincloud.com</a><a href="https://www.aswincloud.com">🌐 www.aswincloud.com</a><span>📍 Pondicherry, India</span><a href="https://github.com/Aswincloud"> github.com/Aswincloud</a><a href="https://linkedin.com/in/aswin4122001">in linkedin.com/in/aswin4122001</a></div>

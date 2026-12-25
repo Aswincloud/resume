@@ -32,6 +32,9 @@ li{font-size:12.5px;line-height:1.55;margin-bottom:4px;color:#443d34}
 .sk{margin-bottom:9px;font-size:12.5px;line-height:1.45}.sk b{color:#2c2723}
 .edu{font-size:12.5px;line-height:1.55}
 .certs li{margin-bottom:4px}
+/* Two pages in print: keep the sheet padding at the top and bottom of both,
+   paint the paper to the edge of the last one, and never cut an entry in half. */
+@media print{html{background:#faf7f2}.sheet{-webkit-box-decoration-break:clone;box-decoration-break:clone;border:0}.job li,.proj,.sk,.edu,.summary{break-inside:avoid}h2{break-after:avoid}}
 </style></head><body><div class="sheet" role="main">
 <div class="head"><div class="name" role="heading" aria-level="1">ASWIN</div><div class="role">Senior Software Engineer</div></div>
 <div class="rule"><span>Contact</span></div>

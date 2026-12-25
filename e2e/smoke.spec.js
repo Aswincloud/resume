@@ -100,6 +100,26 @@ test('themes that import web fonts actually load them', async ({ page, external 
   }
 });
 
+// Printed length of every theme, as Chromium paginates it (the same engine
+// renders the downloadable PDFs). A theme that grows past its page count gets
+// content cut at the page edge, or a blank extra page for a few stray pixels.
+// Seven themes are two-page layouts; everything else is one A4 page.
+const TWO_PAGE_THEMES = ['swiss-minimal', 'executive-serif', 'warm-minimal', 'mono-grid', 'indigo-cards', 'copper-lineart', 'aqua-dashboard'];
+const ALL_THEMES = ['navy', ...readdirSync(themesDir).filter((f) => f.endsWith('.html')).sort()
+  .map((f) => f.replace(/^\d+-/, '').replace(/\.html$/, ''))];
+
+test('every theme prints to its intended number of A4 pages', async ({ page }) => {
+  test.setTimeout(120_000);
+  const pages = {};
+  for (const id of ALL_THEMES) {
+    await page.goto(id === 'navy' ? '/' : `/themes/${id}`);
+    await page.evaluate(() => document.fonts.ready.then(() => true));
+    const pdf = (await page.pdf({ printBackground: true, preferCSSPageSize: true })).toString('latin1');
+    pages[id] = Number(pdf.match(/\/Count (\d+)/)?.[1]);
+  }
+  expect(pages).toEqual(Object.fromEntries(ALL_THEMES.map((id) => [id, TWO_PAGE_THEMES.includes(id) ? 2 : 1])));
+});
+
 test('themes gallery lists every theme', async ({ page }) => {
   const resp = await page.goto('/themes');
   expect(resp?.status()).toBe(200);
@@ -118,7 +138,7 @@ test('support widget is wired up (against a local stub)', async ({ page, externa
 test.describe('mobile viewport', () => {
   test.use({ viewport: { width: 375, height: 812 }, isMobile: true, hasTouch: true });
 
-  for (const path of ['/', '/themes/bauhaus']) {
+  for (const path of ['/', '/themes/bauhaus', '/themes/cobalt-banner']) {
     test(`${path} does not overflow horizontally`, async ({ page }) => {
       await page.goto(path);
       await expect(page.locator('#topbar')).toBeVisible();

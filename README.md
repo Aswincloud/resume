@@ -71,6 +71,13 @@ Run fetch at render time. Mark the name up as the page's top-level heading
 (`<h1>` or `role="heading" aria-level="1"`) and wrap the content in one main
 landmark (`<main>` or `role="main"`); the tests check both.
 
+Most themes are one A4 page; seven are two-page layouts (`TWO_PAGE_THEMES` in
+`e2e/smoke.spec.js`, which checks every theme's printed page count). A theme
+whose content runs slightly long is scaled with `zoom` on its sheet rather than
+left to spill a few lines onto a second page; the two-page ones repeat the
+sheet padding on each page (`box-decoration-break: clone`) and keep entries
+whole (`break-inside: avoid`).
+
 To add a theme: drop the file in `themes/`, `npm run embed`, and check it at
 `/themes/<id>` with `npm run dev`. Nothing else to register.
 
