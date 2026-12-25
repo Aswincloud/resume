@@ -41,6 +41,16 @@ test('resume.html exposes the facts the themes are checked against', () => {
   expect(links(source).length).toBeGreaterThanOrEqual(5);
 });
 
+for (const file of ['resume.html', ...themeFiles]) {
+  test(`${file} has one top-level heading (the name) and a main landmark`, () => {
+    const html = read(file);
+    const h1 = html.split('aria-level="1"').length - 1 + html.split('<h1').length - 1;
+    expect(h1, 'level-1 headings').toBe(1);
+    expect(html).toMatch(/<[a-z]+ [^>]*role="heading" aria-level="1">ASWIN/);
+    expect(html.split('<main').length - 1 + html.split('role="main"').length - 1, 'main landmarks').toBe(1);
+  });
+}
+
 for (const file of themeFiles) {
   test(`${file} matches resume.html on job titles, dates, profile opening and links`, () => {
     const html = read(file);
