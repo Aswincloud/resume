@@ -3,6 +3,7 @@ import puppeteer, { type Browser } from "@cloudflare/puppeteer";
 // single copy of the base64 fonts and photo, which are spliced into a theme
 // right before it is served or rendered (see themeHtml).
 import BUNDLE, { type EmbeddedTheme } from "../themes.embedded.json";
+import { acquireBrowser, BrowserUnavailable } from "./launch";
 
 const CHATWOOT_BASE_URL = "https://support.aswincloud.com";
 // aswincloud.com inbox — see the note by chatWidget below.
@@ -14,6 +15,7 @@ interface Env {
 }
 
 const PDF_FILENAME = "Aswin_Resume.pdf";
+const RESUME_TITLE = "Aswin — Senior Software Engineer · Resume";
 const THEMES_PREFIX = "/themes";
 
 const THEMES: EmbeddedTheme[] = BUNDLE.themes;
@@ -39,24 +41,30 @@ function pdfPath(t: EmbeddedTheme): string {
   return t.isDefault ? `/${PDF_FILENAME}` : `${THEMES_PREFIX}/${t.id}/${PDF_FILENAME}`;
 }
 
-// A theme with the @font-face rules injected at the top of its <style> and the
-// photo reference pointed at `photoSrc`.
+// A theme with the @font-face rules injected ahead of its <style> and the
+// photo reference pointed at `photoSrc`. The rules go in a <style> element of
+// their own: CSS only honours an @import that comes before every other rule in
+// its sheet, so prepending them to the theme's own sheet silently switched off
+// the Google Fonts @import that half the themes open with.
 function splice(t: EmbeddedTheme, photoSrc: string): string {
   return t.html
-    .replace("<style>", `<style>${BUNDLE.fontFaceCss}`)
+    .replace("<style>", `<style>${BUNDLE.fontFaceCss}</style><style>`)
     .split('src="photo.jpg"')
     .join(`src="${photoSrc}"`);
 }
 
 // The fully self-contained HTML for a theme, photo inlined as a data URI. This
 // is what Browser Run prints and what the PDF cache key is derived from.
+// Themes carry no <title> of their own (the web pages get one from webPage), so
+// one is added here: Chromium copies it into the PDF's document title, which is
+// what a PDF viewer's tab and window show — without it that reads "about:blank".
 // Memoised per isolate — the photo is ~1.6 MB base64, so this is not free, but
 // it is done once per theme.
 const renderable = new Map<string, string>();
 function themeHtml(t: EmbeddedTheme): string {
   let html = renderable.get(t.id);
   if (html === undefined) {
-    html = splice(t, BUNDLE.photoDataUri);
+    html = splice(t, BUNDLE.photoDataUri).replace("<head>", `<head><title>${escapeHtml(RESUME_TITLE)}</title>`);
     renderable.set(t.id, html);
   }
   return html;
@@ -111,89 +119,55 @@ function contentHash(t: EmbeddedTheme): Promise<string> {
   return p;
 }
 
-// Upper bound on how long a request waits for Browser Run to allow a launch.
-// Workers Free permits one new browser every 20 seconds, so this covers one
-// full cycle: a visitor who opens a second PDF right after the first waits
-// for the next slot instead of getting an error.
-const LAUNCH_WAIT_MAX_MS = 25_000;
-const LAUNCH_POLL_MS = 1_000;
-
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
-// Thrown when Browser Run will not give us a browser right now. `retryAfter`
-// is a hint in seconds for the client.
-class BrowserUnavailable extends Error {
-  constructor(message: string, public readonly retryAfter: number) {
-    super(message);
-    this.name = "BrowserUnavailable";
-  }
+// One fresh browser per render; see src/launch.ts for the waiting policy.
+function launchBrowser(env: Env): Promise<Browser> {
+  return acquireBrowser<Browser>({
+    limits: () => puppeteer.limits(env.BROWSER).catch(() => undefined),
+    launch: () => puppeteer.launch(env.BROWSER),
+    sleep,
+    now: Date.now,
+  });
 }
 
-// Did Browser Run turn a launch down for quota reasons? @cloudflare/puppeteer
-// reports the HTTP status as "… code: 429: message: …". Look for that exact
-// marker, not a bare "429": other launch failures carry arbitrary text (process
-// ids, timestamps) that contains those digits by chance, and were then reported
-// as the daily cap with a one-hour Retry-After.
-function isRateLimited(err: unknown): boolean {
-  const text = String(err).toLowerCase();
-  return text.includes("code: 429") || text.includes("rate limit") || text.includes("time limit");
+interface RenderedPdf {
+  pdf: Uint8Array;
+  // True when something the theme asked for did not load (in practice: the
+  // Google Fonts some themes @import), i.e. the PDF is readable but printed in
+  // fallback fonts.
+  degraded: boolean;
 }
 
-// Browser Run meters two things on Workers Free: new browsers (1 every 20 s,
-// 3 concurrent) and total browser time (10 min per UTC day). Every render
-// therefore launches a fresh browser and closes it the moment the PDF is out —
-// an idle browser kept alive for reuse burns the daily budget just as fast as
-// a working one (a 10-minute keep_alive costs the whole day's allowance). The
-// 20-second launch cadence is what a visitor clicking through /themes hits
-// first, so wait for the next slot rather than fail: `limits()` reports how
-// many launches remain and how long until the next is allowed.
-async function launchBrowser(env: Env): Promise<Browser> {
-  const deadline = Date.now() + LAUNCH_WAIT_MAX_MS;
-  let lastErr: unknown;
-  for (;;) {
-    const limits = await puppeteer.limits(env.BROWSER).catch(() => undefined);
-    if (!limits || limits.allowedBrowserAcquisitions > 0) {
-      try {
-        return await puppeteer.launch(env.BROWSER);
-      } catch (err) {
-        lastErr = err;
-        // Launch budget said yes but Browser Run still refused: that is the
-        // daily time cap, which no amount of waiting inside this request fixes.
-        if (limits && isRateLimited(err)) {
-          const used = (limits as { usedBrowserTimeSeconds?: number }).usedBrowserTimeSeconds;
-          throw new BrowserUnavailable(
-            `Browser Run refused a launch with budget available (${String(err)}); daily browser time used: ${used ?? "?"}s`,
-            60 * 60,
-          );
-        }
-      }
-    }
-    const waitMs = Math.max(LAUNCH_POLL_MS, (limits?.timeUntilNextAllowedBrowserAcquisition ?? 1) * 1000);
-    if (Date.now() + waitMs > deadline) {
-      throw new BrowserUnavailable(
-        lastErr ? String(lastErr) : `Browser Run launch budget exhausted; next launch in ${limits?.timeUntilNextAllowedBrowserAcquisition ?? "?"}s`,
-        Math.ceil(waitMs / 1000),
-      );
-    }
-    await sleep(waitMs);
-  }
-}
-
-async function renderPdf(env: Env, t: EmbeddedTheme): Promise<Uint8Array> {
+async function renderPdf(env: Env, t: EmbeddedTheme): Promise<RenderedPdf> {
   const browser = await launchBrowser(env);
   try {
     const page = await browser.newPage();
+    const failed: string[] = [];
+    // data: URLs are the inlined fonts and photo; only network fetches count.
+    const note = (url: string, why: string) => {
+      if (!url.startsWith("data:")) failed.push(`${why} ${url.slice(0, 120)}`);
+    };
+    page.on("requestfailed", (req) => note(req.url(), req.failure()?.errorText ?? "failed"));
+    page.on("response", (res) => {
+      if (res.status() >= 400) note(res.url(), String(res.status()));
+    });
     // Let inline data: URLs — and the Google Fonts @import some themes use —
     // settle before printing. Puppeteer 25 dropped networkidle* from
     // setContent, so wait for load, then network idle, then font readiness.
     await page.setContent(themeHtml(t), { waitUntil: "load" });
-    await page.waitForNetworkIdle({ idleTime: 500, timeout: 10_000 }).catch(() => undefined);
+    await page
+      .waitForNetworkIdle({ idleTime: 500, timeout: 10_000 })
+      .catch(() => failed.push("network still busy after 10s"));
     await page.evaluate("document.fonts.ready.then(() => true)");
     const pdf = await page.pdf({
       printBackground: true,
       preferCSSPageSize: true, // honor the theme's @page{ size:A4; margin:0 }
     });
-    return pdf;
+    if (failed.length) {
+      console.log(JSON.stringify({ msg: "pdf rendered without all resources", theme: t.id, failed: failed.slice(0, 5) }));
+    }
+    return { pdf, degraded: failed.length > 0 };
   } finally {
     // Close, never merely disconnect: an open browser keeps consuming the
     // account's daily browser-time budget until it times out.
@@ -201,20 +175,30 @@ async function renderPdf(env: Env, t: EmbeddedTheme): Promise<Uint8Array> {
   }
 }
 
-async function getPdf(
-  env: Env,
-  ctx: ExecutionContext,
-  t: EmbeddedTheme,
-): Promise<{ pdf: Uint8Array; hash: string }> {
-  const hash = await contentHash(t);
-  const key = `pdf:${hash}`;
-  const cached = await env.PDF_CACHE.get(key, "arrayBuffer");
-  if (cached) return { pdf: new Uint8Array(cached), hash };
+// A render is normally cached for good: its key is the theme's content hash,
+// so it is only ever replaced by an edit. A degraded one (see RenderedPdf) must
+// not be pinned like that — a single Google Fonts hiccup would otherwise ship
+// the fallback-font PDF until the theme is next edited. It is kept for a few
+// hours, so a lasting outage costs a handful of renders a day rather than one
+// per request, and is then rendered afresh.
+const DEGRADED_TTL_S = 6 * 60 * 60;
+interface PdfMeta {
+  degraded?: boolean;
+}
 
-  const pdf = await renderPdf(env, t);
+async function getPdf(env: Env, ctx: ExecutionContext, t: EmbeddedTheme): Promise<RenderedPdf> {
+  const key = `pdf:${await contentHash(t)}`;
+  const cached = await env.PDF_CACHE.getWithMetadata<PdfMeta>(key, "arrayBuffer");
+  if (cached.value) return { pdf: new Uint8Array(cached.value), degraded: cached.metadata?.degraded === true };
+
+  const rendered = await renderPdf(env, t);
   // Persist without blocking the response.
-  ctx.waitUntil(env.PDF_CACHE.put(key, pdf));
-  return { pdf, hash };
+  ctx.waitUntil(
+    rendered.degraded
+      ? env.PDF_CACHE.put(key, rendered.pdf, { expirationTtl: DEGRADED_TTL_S, metadata: { degraded: true } satisfies PdfMeta })
+      : env.PDF_CACHE.put(key, rendered.pdf),
+  );
+  return rendered;
 }
 
 const REVALIDATE = "public, max-age=60, must-revalidate";
@@ -345,8 +329,9 @@ const routes = {
     if (etagMatches(request, etag)) return notModified(etag);
 
     let pdf: Uint8Array;
+    let degraded: boolean;
     try {
-      ({ pdf } = await getPdf(env, ctx, r.theme));
+      ({ pdf, degraded } = await getPdf(env, ctx, r.theme));
     } catch (err) {
       // Include the account's Browser Run limits so a refused launch is
       // diagnosable from the log alone.
@@ -384,16 +369,18 @@ const routes = {
     const disposition = url.searchParams.has("download")
       ? `attachment; filename="${PDF_FILENAME}"`
       : `inline; filename="${PDF_FILENAME}"`;
-    return new Response(pdf, {
-      headers: {
-        "content-type": "application/pdf",
-        "content-disposition": disposition,
-        etag,
-        // Short TTL + revalidation: fast repeat loads, but an edit is visible
-        // within ~a minute rather than pinned for an hour.
-        "cache-control": REVALIDATE,
-      },
-    });
+    const headers: Record<string, string> = { "content-type": "application/pdf", "content-disposition": disposition };
+    if (degraded) {
+      // A stand-in until a clean render replaces it: no validator, no caching,
+      // or clients would keep revalidating their way back to this copy.
+      headers["cache-control"] = "no-store";
+    } else {
+      headers.etag = etag;
+      // Short TTL + revalidation: fast repeat loads, but an edit is visible
+      // within ~a minute rather than pinned for an hour.
+      headers["cache-control"] = REVALIDATE;
+    }
+    return new Response(pdf, { headers });
   },
 } satisfies ExportedHandler<Env>;
 
@@ -484,9 +471,7 @@ function personJsonLd(theme: EmbeddedTheme, origin: string, photoSrc: string): s
 // is scoped to @media screen, so it can never affect the PDF (which is
 // rendered from the untouched theme HTML with print emulation).
 function webPage(theme: EmbeddedTheme, origin: string, photoSrc: string): string {
-  const title = theme.isDefault
-    ? "Aswin — Senior Software Engineer · Resume"
-    : `Aswin — Senior Software Engineer · Resume (${theme.name})`;
+  const title = theme.isDefault ? RESUME_TITLE : `${RESUME_TITLE} (${theme.name})`;
 
   // The default theme's phone layout reflows its fixed-A4 two-column grid to
   // one readable column. Those rules are tied to its class names and the

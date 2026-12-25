@@ -64,8 +64,10 @@ function meta(html, name, file) {
 
 function loadTheme(file, id, isDefault) {
   const html = readFileSync(join(root, file), "utf8");
-  // Every theme must have exactly one <style> (where the Worker injects
-  // @font-face) and a bare <head> / <body> (where it injects the web chrome).
+  // Every theme must have exactly one <style> (the Worker puts the @font-face
+  // rules in a <style> of their own right before it, so a theme's leading
+  // @import stays valid) and a bare <head> / <body> (where it injects the web
+  // chrome).
   for (const tag of ["<style>", "<head>", "<body>"]) {
     if (html.split(tag).length !== 2) {
       console.error(`embed: ${file} must contain exactly one literal ${tag}`);

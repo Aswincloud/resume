@@ -2,7 +2,7 @@
  * @file e2e/smoke.spec.js
  * @description Smoke tests for the resume Worker, served by `wrangler dev`.
  */
-import { readdirSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { test, expect } from './fixtures.js';
 
@@ -76,6 +76,28 @@ test('picker shows the current theme after navigating Back', async ({ page }) =>
 test('theme pages point search engines at the canonical resume', async ({ page, baseURL }) => {
   await page.goto('/themes/bauhaus');
   await expect(page.locator('link[rel="canonical"]')).toHaveAttribute('href', `${new URL(baseURL).origin}/`);
+});
+
+// Themes that open their stylesheet with a Google Fonts @import. CSS drops an
+// @import that is not the first rule of its sheet, so anything the Worker adds
+// to a theme's <style> ahead of it turns the theme's typefaces off without a
+// trace (no error, no request) — check the rule survives and is acted on.
+const themesDir = fileURLToPath(new URL('../themes', import.meta.url));
+const FONT_THEMES = readdirSync(themesDir).filter((f) => f.endsWith('.html'))
+  .filter((f) => readFileSync(`${themesDir}/${f}`, 'utf8').includes("@import url('https://fonts.googleapis.com/"))
+  .map((f) => f.replace(/^\d+-/, '').replace(/\.html$/, ''));
+
+test('themes that import web fonts actually load them', async ({ page, external }) => {
+  expect(FONT_THEMES.length).toBeGreaterThan(0);
+  for (const id of FONT_THEMES) {
+    external.length = 0;
+    await page.goto(`/themes/${id}`);
+    const imports = await page.evaluate(() => [...document.styleSheets]
+      .flatMap((sheet) => [...sheet.cssRules])
+      .filter((rule) => rule instanceof CSSImportRule).map((rule) => rule.href));
+    expect(imports, id).toHaveLength(1);
+    expect(external, id).toContain(imports[0]);
+  }
 });
 
 test('themes gallery lists every theme', async ({ page }) => {
