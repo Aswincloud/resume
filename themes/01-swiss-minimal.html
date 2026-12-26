@@ -59,13 +59,20 @@
   .edu .s{ font-size:11px; color:var(--muted); line-height:1.45; margin-top:2px; }
   .cert{ font-size:11px; color:var(--muted); line-height:1.4; margin:5px 0; padding-left:14px; position:relative; }
   .cert::before{ content:"—"; position:absolute; left:0; color:var(--accent); }
+  /* Two pages in print: keep the page padding at the top and bottom of both,
+     and never cut an entry in half. */
+  @media print{
+    .page{ -webkit-box-decoration-break:clone; box-decoration-break:clone; }
+    .job li, .proj, .skill, .edu, .cert, .lead{ break-inside:avoid; }
+    h2{ break-after:avoid; }
+  }
 </style>
 </head>
 <body>
   <div class="page">
     <header>
       <div class="id">
-        <div class="name">ASWIN</div>
+        <div class="name" role="heading" aria-level="1">ASWIN</div>
         <div class="role">Senior Software Engineer</div>
         <div class="contact">
           +91 6380157944 <span class="sep">/</span> <a href="mailto:aswin@aswincloud.com">aswin@aswincloud.com</a> <span class="sep">/</span> Pondicherry, India<br/>

@@ -38,7 +38,12 @@ test('pages are small: the photo is a separate, immutable asset', async ({ reque
   expect(photo.status()).toBe(200);
   expect(photo.headers()['content-type']).toMatch(/^image\/(png|jpeg)$/);
   expect(photo.headers()['cache-control']).toContain('immutable');
-  expect((await photo.body()).length).toBeGreaterThan(10_000);
+  // …and web-sized: the pages get the small JPEG copy (photo.web.<hash>.jpg),
+  // not the ~1.2 MB original the PDFs are rendered with. This fails when
+  // photo.jpg is replaced without running `npm run photo`.
+  const size = (await photo.body()).length;
+  expect(size).toBeGreaterThan(10_000);
+  expect(size).toBeLessThan(150_000);
 
   // Only the current hash exists; anything else under /assets/ is a 404.
   expect((await request.get('/assets/photo-0000000000000000.png')).status()).toBe(404);

@@ -2,7 +2,7 @@
  * @file e2e/smoke.spec.js
  * @description Smoke tests for the resume Worker, served by `wrangler dev`.
  */
-import { readdirSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { test, expect } from './fixtures.js';
 
@@ -78,6 +78,48 @@ test('theme pages point search engines at the canonical resume', async ({ page, 
   await expect(page.locator('link[rel="canonical"]')).toHaveAttribute('href', `${new URL(baseURL).origin}/`);
 });
 
+// Themes that open their stylesheet with a Google Fonts @import. CSS drops an
+// @import that is not the first rule of its sheet, so anything the Worker adds
+// to a theme's <style> ahead of it turns the theme's typefaces off without a
+// trace (no error, no request) — check the rule survives and is acted on.
+const themesDir = fileURLToPath(new URL('../themes', import.meta.url));
+const FONT_THEMES = readdirSync(themesDir).filter((f) => f.endsWith('.html'))
+  .filter((f) => readFileSync(`${themesDir}/${f}`, 'utf8').includes("@import url('https://fonts.googleapis.com/"))
+  .map((f) => f.replace(/^\d+-/, '').replace(/\.html$/, ''));
+
+test('themes that import web fonts actually load them', async ({ page, external }) => {
+  expect(FONT_THEMES.length).toBeGreaterThan(0);
+  for (const id of FONT_THEMES) {
+    external.length = 0;
+    await page.goto(`/themes/${id}`);
+    const imports = await page.evaluate(() => [...document.styleSheets]
+      .flatMap((sheet) => [...sheet.cssRules])
+      .filter((rule) => rule instanceof CSSImportRule).map((rule) => rule.href));
+    expect(imports, id).toHaveLength(1);
+    expect(external, id).toContain(imports[0]);
+  }
+});
+
+// Printed length of every theme, as Chromium paginates it (the same engine
+// renders the downloadable PDFs). A theme that grows past its page count gets
+// content cut at the page edge, or a blank extra page for a few stray pixels.
+// Seven themes are two-page layouts; everything else is one A4 page.
+const TWO_PAGE_THEMES = ['swiss-minimal', 'executive-serif', 'warm-minimal', 'mono-grid', 'indigo-cards', 'copper-lineart', 'aqua-dashboard'];
+const ALL_THEMES = ['navy', ...readdirSync(themesDir).filter((f) => f.endsWith('.html')).sort()
+  .map((f) => f.replace(/^\d+-/, '').replace(/\.html$/, ''))];
+
+test('every theme prints to its intended number of A4 pages', async ({ page }) => {
+  test.setTimeout(120_000);
+  const pages = {};
+  for (const id of ALL_THEMES) {
+    await page.goto(id === 'navy' ? '/' : `/themes/${id}`);
+    await page.evaluate(() => document.fonts.ready.then(() => true));
+    const pdf = (await page.pdf({ printBackground: true, preferCSSPageSize: true })).toString('latin1');
+    pages[id] = Number(pdf.match(/\/Count (\d+)/)?.[1]);
+  }
+  expect(pages).toEqual(Object.fromEntries(ALL_THEMES.map((id) => [id, TWO_PAGE_THEMES.includes(id) ? 2 : 1])));
+});
+
 test('themes gallery lists every theme', async ({ page }) => {
   const resp = await page.goto('/themes');
   expect(resp?.status()).toBe(200);
@@ -96,7 +138,7 @@ test('support widget is wired up (against a local stub)', async ({ page, externa
 test.describe('mobile viewport', () => {
   test.use({ viewport: { width: 375, height: 812 }, isMobile: true, hasTouch: true });
 
-  for (const path of ['/', '/themes/bauhaus']) {
+  for (const path of ['/', '/themes/bauhaus', '/themes/cobalt-banner']) {
     test(`${path} does not overflow horizontally`, async ({ page }) => {
       await page.goto(path);
       await expect(page.locator('#topbar')).toBeVisible();

@@ -33,8 +33,11 @@ li{font-size:12px;line-height:1.5;margin-bottom:4px;color:#b6bcc6}
 .sk{margin-bottom:9px;font-size:12px;line-height:1.45}.sk b{color:#fff}.sk span{color:#9ca3af}
 .edu{font-size:12px;line-height:1.5;color:#b6bcc6}
 .certs li{font-size:12px;margin-bottom:4px;color:#b6bcc6}
-</style></head><body><div class="sheet">
-<div class="ribbon"><div class="vname">ASWIN</div></div>
+/* Scaled to fit one A4 page; the width is divided by the same factor so the
+   sheet still measures 210mm. */
+.sheet{zoom:0.85;width:calc(210mm / 0.85);min-height:calc(297mm / 0.85)}
+</style></head><body><div class="sheet" role="main">
+<div class="ribbon"><div class="vname" role="heading" aria-level="1">ASWIN</div></div>
 <div class="content"><div class="role">Senior Software Engineer</div>
 <div class="contacts"><span>📞 +91 6380157944</span><a href="mailto:aswin@aswincloud.com">✉️ aswin@aswincloud.com</a><a href="https://www.aswincloud.com">🌐 www.aswincloud.com</a><span>📍 Pondicherry, India</span><a href="https://github.com/Aswincloud"> github.com/Aswincloud</a><a href="https://linkedin.com/in/aswin4122001">in linkedin.com/in/aswin4122001</a></div>
 <h2>Profile</h2><div class="summary">Senior software engineer working close to the metal on next-generation AI accelerator hardware. I build and optimize low-level compute kernels, profile and benchmark tensor operations, and hunt bottlenecks across the stack to drive device throughput — and own end-to-end model tracing and validation plus the tooling and infrastructure around it.</div>

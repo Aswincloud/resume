@@ -66,6 +66,8 @@
   .edu .s{ font-size:10.6px; color:var(--muted); line-height:1.42; margin-top:2px; }
   .cert{ font-size:10.6px; color:var(--muted); line-height:1.4; margin:4px 0; padding-left:13px; position:relative; }
   .cert::before{ content:"§"; position:absolute; left:0; color:var(--accent); font-weight:700; }
+  /* Scaled to fit one A4 page. */
+  .page{ zoom:0.94; min-height:calc(280mm / 0.94); }
 </style>
 </head>
 <body>
@@ -73,7 +75,7 @@
     <div class="masthead">
       <div class="kicker"><span>Curriculum Vitae</span><span>Pondicherry · India</span><span>Est. 2023</span></div>
       <div class="title-row">
-        <div class="name">ASWIN</div>
+        <div class="name" role="heading" aria-level="1">ASWIN</div>
         <img class="photo" src="photo.jpg" alt="Aswin" />
       </div>
       <div class="subrow">
