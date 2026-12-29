@@ -442,7 +442,8 @@ function topBar(current: EmbeddedTheme): string {
     `<div class="pick">` +
     `<a class="arrow" href="${escapeHtml(pagePath(prev))}" title="Previous theme: ${escapeHtml(prev.name)}" aria-label="Previous theme">&#8249;</a>` +
     `<label for="theme">Theme</label>` +
-    `<select id="theme" aria-label="Theme" autocomplete="off" onchange="location.href=this.value">${options}</select>` +
+    `<select id="theme" aria-label="Theme" aria-describedby="theme-hint" autocomplete="off">${options}</select>` +
+    `<span id="theme-hint" hidden>With the keyboard: choose with the arrow keys, then press Enter to switch.</span>` +
     `<a class="arrow" href="${escapeHtml(pagePath(next))}" title="Next theme: ${escapeHtml(next.name)}" aria-label="Next theme">&#8250;</a>` +
     `</div>` +
     `<a id="dl" href="${escapeHtml(pdfPath(current))}?download" aria-label="Download PDF">&#8595; PDF</a>` +
@@ -558,10 +559,20 @@ function webPage(theme: EmbeddedTheme, origin: string, photoSrc: string): string
     `<script>addEventListener("keydown",function(e){if(e.defaultPrevented||e.altKey||e.ctrlKey||e.metaKey||e.shiftKey)return;` +
     `var t=e.target;if(t&&(t.isContentEditable||/^(INPUT|SELECT|TEXTAREA)$/.test(t.tagName)))return;` +
     `if(e.key==="ArrowLeft")location.href=${JSON.stringify(prev)};else if(e.key==="ArrowRight")location.href=${JSON.stringify(next)};});` +
+    // The picker. Choosing with the mouse or touch switches at once. From the
+    // keyboard a closed <select> fires "change" on every arrow press, which
+    // used to load the neighbouring theme (and drop focus) each time, so the
+    // list could not be browsed: there, the choice is held until Enter, and
+    // put back if focus leaves without it.
+    `(function(){var s=document.getElementById("theme"),cur=${JSON.stringify(pagePath(theme))},key=null;` +
+    `function go(){if(s.value!==cur)location.href=s.value;}` +
+    `s.addEventListener("pointerdown",function(){key=null;});` +
+    `s.addEventListener("keydown",function(e){key=e.key;if(key==="Enter")go();});` +
+    `s.addEventListener("change",function(){if(key===null||key==="Enter"||key===" ")go();});` +
+    `s.addEventListener("blur",function(){key=null;s.value=cur;});` +
     // Coming Back to a page, the browser restores the picker to whatever was
     // last chosen on it — i.e. the theme just left, not the one on screen.
-    `addEventListener("pageshow",function(){var s=document.getElementById("theme");` +
-    `if(s)s.value=${JSON.stringify(pagePath(theme))};});</script>`;
+    `addEventListener("pageshow",function(){s.value=cur;});})();</script>`;
 
   // Order matters: do the <body> injection on the RAW theme first, so the
   // string can only match the real body tag — not a literal "<body>" that

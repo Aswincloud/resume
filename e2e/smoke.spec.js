@@ -50,6 +50,29 @@ test('theme picker switches to another theme', async ({ page }) => {
   await expect(page.locator('#dl')).toHaveAttribute('href', '/themes/bauhaus/Aswin_Resume.pdf?download');
 });
 
+test('theme picker can be browsed with the keyboard and switches on Enter', async ({ page }) => {
+  await page.goto('/');
+  const picker = page.locator('#theme');
+  await picker.focus();
+  // Arrowing through a closed <select> changes its value each time; that must
+  // not navigate (it used to, one page load and one lost focus per key press).
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowDown');
+  await page.waitForTimeout(300);
+  expect(new URL(page.url()).pathname).toBe('/');
+  await expect(picker).toBeFocused();
+  await expect(picker).toHaveValue('/themes/dark-tech');
+  // Leaving without confirming puts the picker back on the theme on screen.
+  await picker.blur();
+  await expect(picker).toHaveValue('/');
+
+  await picker.focus();
+  await page.keyboard.press('ArrowDown');
+  await Promise.all([page.waitForURL('**/themes/swiss-minimal'), page.keyboard.press('Enter')]);
+  // The instruction is exposed to assistive tech.
+  await expect(page.locator('#theme')).toHaveAccessibleDescription(/press Enter/);
+});
+
 test('arrow keys step through themes, but not with a modifier held', async ({ page }) => {
   await page.goto('/');
   // Alt+Left is the browser's Back shortcut; it must not be hijacked.
