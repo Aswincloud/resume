@@ -11,6 +11,9 @@ Chromium). No design tool, no lock-in — edit the source, push, done.
 - **Other themes:** https://resume.aswincloud.com/themes — same content, different
   layouts. Switch with the picker in the top bar or the ← / → keys. Each theme
   has its own page at `/themes/<id>` and PDF at `/themes/<id>/Aswin_Resume.pdf`.
+  The `/themes` index shows a live thumbnail of each one: the theme itself in a
+  scaled-down, sandboxed frame, served bare (no top bar, chat widget or scripts)
+  when a page URL is requested with `?preview`.
 
 The Worker renders a PDF the first time a given theme version is requested,
 caches it in KV, and serves the cached copy after that. Editing a theme changes

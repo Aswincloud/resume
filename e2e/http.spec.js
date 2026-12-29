@@ -67,6 +67,30 @@ test('conditional requests revalidate with 304', async ({ request }) => {
   expect((await request.get('/')).headers().etag).not.toBe(etag);
 });
 
+test('?preview serves the bare theme for gallery thumbnails', async ({ request, baseURL }) => {
+  const origin = new URL(baseURL).origin;
+  const full = await request.get('/themes/bauhaus');
+  const preview = await request.get('/themes/bauhaus?preview');
+  expect(preview.status()).toBe(200);
+  const html = await preview.text();
+  // The theme and its photo, but no top bar, chat widget or scripts…
+  expect(html).toMatch(/src="\/assets\/photo-[0-9a-f]{16}\.[a-z]+"/);
+  expect(html).not.toContain('id="topbar"');
+  expect(html).not.toContain('<script');
+  // …kept out of search results and pointed at the real page.
+  expect(html).toContain('<meta name="robots" content="noindex">');
+  expect(html).toContain(`<link rel="canonical" href="${origin}/themes/bauhaus">`);
+  // Same framing policy as every page: only this site may embed it.
+  expect(preview.headers()['content-security-policy']).toContain("frame-ancestors 'self'");
+
+  // A different document from the full page, so a different validator.
+  const etag = preview.headers().etag;
+  expect(etag).toMatch(/^"web-[0-9a-f]{16}"$/);
+  expect(etag).not.toBe(full.headers().etag);
+  const again = await request.get('/themes/bauhaus?preview', { headers: { 'if-none-match': etag } });
+  expect(again.status()).toBe(304);
+});
+
 test('unknown paths get a helpful 404 page', async ({ request }) => {
   for (const path of ['/no-such-page', '/themes/no-such-theme', '/themes/bauhaus/extra/bits']) {
     const resp = await request.get(path);

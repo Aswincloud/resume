@@ -128,6 +128,59 @@ test('themes gallery lists every theme', async ({ page }) => {
   await expect(page.locator('li a.pdf').first()).toHaveAttribute('href', '/Aswin_Resume.pdf');
 });
 
+test('gallery shows a live, scaled thumbnail of every theme', async ({ page, external }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto('/themes');
+  const frames = page.locator('li .thumb iframe');
+  await expect(frames).toHaveCount(THEME_COUNT);
+  await expect(frames.nth(1)).toHaveAttribute('src', '/themes/swiss-minimal?preview');
+
+  // Decoration for the link under it: sandboxed, lazy, hidden from assistive
+  // tech and the tab order, and the card's link is what a click lands on.
+  const first = page.locator('li').first();
+  const frame = first.locator('iframe');
+  await expect(frame).toHaveAttribute('sandbox', '');
+  await expect(frame).toHaveAttribute('loading', 'lazy');
+  await expect(frame).toHaveAttribute('tabindex', '-1');
+  await expect(first.locator('.thumb')).toHaveAttribute('aria-hidden', 'true');
+  const hit = await first.locator('.thumb').evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.className;
+  });
+  expect(hit).toBe('card');
+
+  // An A4 sheet scaled to exactly fill the card's width.
+  const box = await first.locator('.thumb').evaluate((el) => {
+    const t = el.getBoundingClientRect();
+    const f = el.querySelector('iframe').getBoundingClientRect();
+    return { thumb: t.width, frame: f.width, ratio: t.height / t.width };
+  });
+  expect(Math.abs(box.frame - box.thumb)).toBeLessThan(1);
+  expect(box.ratio).toBeCloseTo(1123 / 794, 1);
+
+  // The preview is the theme itself: content and photo, none of the web chrome.
+  const preview = page.frameLocator('li:first-child iframe');
+  await expect(preview.locator('.name')).toHaveText('ASWIN');
+  await expect.poll(() => preview.locator('img.photo').evaluate((img) => img.naturalWidth)).toBeGreaterThan(0);
+  await expect(preview.locator('#topbar')).toHaveCount(0);
+  expect(external.filter((u) => u.includes('support.aswincloud.com'))).toEqual([]);
+
+  // Thumbnails further down load once scrolled to.
+  await page.locator('li').last().scrollIntoViewIfNeeded();
+  await expect(page.frameLocator('li:last-child iframe').locator('[aria-level="1"]')).toHaveText('ASWIN');
+});
+
+test('the PDF link on a gallery card is not covered by the card link', async ({ page }) => {
+  await page.goto('/themes');
+  const pdf = page.locator('li a.pdf').nth(1);
+  await expect(pdf).toHaveAttribute('href', '/themes/swiss-minimal/Aswin_Resume.pdf');
+  const hit = await pdf.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === el;
+  });
+  expect(hit).toBe(true);
+});
+
 test('support widget is wired up (against a local stub)', async ({ page, external }) => {
   await page.goto('/');
   await expect.poll(() => page.evaluate(() => window.__chatwootRun?.baseUrl)).toBe('https://support.aswincloud.com');
@@ -138,10 +191,10 @@ test('support widget is wired up (against a local stub)', async ({ page, externa
 test.describe('mobile viewport', () => {
   test.use({ viewport: { width: 375, height: 812 }, isMobile: true, hasTouch: true });
 
-  for (const path of ['/', '/themes/bauhaus', '/themes/cobalt-banner']) {
+  for (const path of ['/', '/themes', '/themes/bauhaus', '/themes/cobalt-banner']) {
     test(`${path} does not overflow horizontally`, async ({ page }) => {
       await page.goto(path);
-      await expect(page.locator('#topbar')).toBeVisible();
+      await expect(page.locator(path === '/themes' ? 'header' : '#topbar')).toBeVisible();
       const { scrollWidth, clientWidth } = await page.evaluate(() => ({
         scrollWidth: document.documentElement.scrollWidth,
         clientWidth: document.documentElement.clientWidth,
