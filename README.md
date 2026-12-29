@@ -72,7 +72,10 @@ embedded faces; themes may also `@import` Google Fonts — as the first thing in
 their `<style>`, where CSS requires it — which visitors' browsers and Browser
 Run fetch at render time. Mark the name up as the page's top-level heading
 (`<h1>` or `role="heading" aria-level="1"`) and wrap the content in one main
-landmark (`<main>` or `role="main"`); the tests check both.
+landmark (`<main>` or `role="main"`); the tests check both. Anything outside
+it — a header band, a summary paragraph — needs a landmark of its own
+(`role="banner"`, or `role="region"` with an `aria-label`), and heading levels
+must not skip going down; `e2e/smoke.spec.js` checks that on every theme too.
 
 Most themes are one A4 page; seven are two-page layouts (`TWO_PAGE_THEMES` in
 `e2e/smoke.spec.js`, which checks every theme's printed page count). A theme

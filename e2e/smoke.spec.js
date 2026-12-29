@@ -120,6 +120,38 @@ test('every theme prints to its intended number of A4 pages', async ({ page }) =
   expect(pages).toEqual(Object.fromEntries(ALL_THEMES.map((id) => [id, TWO_PAGE_THEMES.includes(id) ? 2 : 1])));
 });
 
+// Structure a screen-reader user navigates by, checked on the rendered page of
+// every theme: headings never skip a level going down (a sidebar's sections
+// may come before the name in source order), and no text sits outside a landmark (banner, main, a labelled
+// region, …) where landmark navigation would step over it.
+test('every theme has an unbroken heading outline and all content in landmarks', async ({ page }) => {
+  test.setTimeout(120_000);
+  const problems = {};
+  for (const id of ALL_THEMES) {
+    await page.goto(id === 'navy' ? '/' : `/themes/${id}`);
+    const found = await page.evaluate(() => {
+      const out = [];
+      const levels = [...document.querySelectorAll('h1,h2,h3,h4,h5,h6,[role="heading"]')]
+        .map((h) => Number(h.getAttribute('aria-level') ?? h.tagName.slice(1)));
+      levels.forEach((level, i) => {
+        if (i > 0 && level > levels[i - 1] + 1) out.push(`heading level jumps from ${levels[i - 1]} to ${level}`);
+      });
+
+      const LANDMARKS = 'main,[role="main"],header,[role="banner"],nav,[role="navigation"],aside,[role="complementary"],' +
+        'footer,[role="contentinfo"],[role="region"][aria-label]';
+      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const el = node.parentElement;
+        if (!node.textContent.trim() || el.closest('script,style,[aria-hidden="true"]')) continue;
+        if (!el.closest(LANDMARKS)) out.push(`outside landmarks: "${node.textContent.trim().slice(0, 40)}"`);
+      }
+      return out;
+    });
+    if (found.length) problems[id] = found;
+  }
+  expect(problems).toEqual({});
+});
+
 test('themes gallery lists every theme', async ({ page }) => {
   const resp = await page.goto('/themes');
   expect(resp?.status()).toBe(200);
