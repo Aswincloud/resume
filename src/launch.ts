@@ -88,6 +88,11 @@ export async function acquireBrowser<B>(deps: LaunchDeps<B>, maxWaitMs = LAUNCH_
     }
     const waitMs = Math.max(LAUNCH_POLL_MS, (limits?.timeUntilNextAllowedBrowserAcquisition ?? 1) * 1000);
     if (deps.now() + waitMs > deadline) {
+      // Out of time. Only a quota is "busy, come back later": when the last
+      // thing that happened was a launch failing for another reason (slowly
+      // enough to use up the window by itself), say so instead of blaming the
+      // rendering budget and inviting a retry a second later.
+      if (lastErr !== undefined && !isRateLimited(lastErr)) throw lastErr;
       throw new BrowserUnavailable(
         lastErr ? String(lastErr) : `Browser Run launch budget exhausted; next launch in ${limits?.timeUntilNextAllowedBrowserAcquisition ?? "?"}s`,
         Math.ceil(waitMs / 1000),
