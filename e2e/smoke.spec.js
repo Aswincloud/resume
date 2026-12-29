@@ -218,7 +218,7 @@ test('gallery shows a live, scaled thumbnail of every theme', async ({ page, ext
   await expect(preview.locator('.name')).toHaveText('ASWIN');
   await expect.poll(() => preview.locator('img.photo').evaluate((img) => img.naturalWidth)).toBeGreaterThan(0);
   await expect(preview.locator('#topbar')).toHaveCount(0);
-  expect(external.filter((u) => u.includes('support.aswincloud.com'))).toEqual([]);
+  expect(external.filter((u) => new URL(u).hostname === 'support.aswincloud.com')).toEqual([]);
 
   // Thumbnails further down load once scrolled to.
   await page.locator('li').last().scrollIntoViewIfNeeded();
