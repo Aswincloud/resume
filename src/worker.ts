@@ -314,7 +314,11 @@ const routes = {
       // The tag is a hash of the bytes actually sent, so it covers the web
       // chrome (top bar, theme list, injected scripts) as well as the theme: a
       // change to either invalidates cached copies.
-      const body = webPage(r.theme, url.origin, (await photoAsset()).path);
+      // ?preview is the bare sheet the /themes gallery frames as a thumbnail.
+      const photoSrc = (await photoAsset()).path;
+      const body = url.searchParams.has(PREVIEW_PARAM)
+        ? previewPage(r.theme, url.origin, photoSrc)
+        : webPage(r.theme, url.origin, photoSrc);
       const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(body));
       const etag = `"web-${hex(digest, 8)}"`;
       if (etagMatches(request, etag)) return notModified(etag);
@@ -438,7 +442,8 @@ function topBar(current: EmbeddedTheme): string {
     `<div class="pick">` +
     `<a class="arrow" href="${escapeHtml(pagePath(prev))}" title="Previous theme: ${escapeHtml(prev.name)}" aria-label="Previous theme">&#8249;</a>` +
     `<label for="theme">Theme</label>` +
-    `<select id="theme" aria-label="Theme" autocomplete="off" onchange="location.href=this.value">${options}</select>` +
+    `<select id="theme" aria-label="Theme" aria-describedby="theme-hint" autocomplete="off">${options}</select>` +
+    `<span id="theme-hint" hidden>With the keyboard: choose with the arrow keys, then press Enter to switch.</span>` +
     `<a class="arrow" href="${escapeHtml(pagePath(next))}" title="Next theme: ${escapeHtml(next.name)}" aria-label="Next theme">&#8250;</a>` +
     `</div>` +
     `<a id="dl" href="${escapeHtml(pdfPath(current))}?download" aria-label="Download PDF">&#8595; PDF</a>` +
@@ -554,10 +559,20 @@ function webPage(theme: EmbeddedTheme, origin: string, photoSrc: string): string
     `<script>addEventListener("keydown",function(e){if(e.defaultPrevented||e.altKey||e.ctrlKey||e.metaKey||e.shiftKey)return;` +
     `var t=e.target;if(t&&(t.isContentEditable||/^(INPUT|SELECT|TEXTAREA)$/.test(t.tagName)))return;` +
     `if(e.key==="ArrowLeft")location.href=${JSON.stringify(prev)};else if(e.key==="ArrowRight")location.href=${JSON.stringify(next)};});` +
+    // The picker. Choosing with the mouse or touch switches at once. From the
+    // keyboard a closed <select> fires "change" on every arrow press, which
+    // used to load the neighbouring theme (and drop focus) each time, so the
+    // list could not be browsed: there, the choice is held until Enter, and
+    // put back if focus leaves without it.
+    `(function(){var s=document.getElementById("theme"),cur=${JSON.stringify(pagePath(theme))},key=null;` +
+    `function go(){if(s.value!==cur)location.href=s.value;}` +
+    `s.addEventListener("pointerdown",function(){key=null;});` +
+    `s.addEventListener("keydown",function(e){key=e.key;if(key==="Enter")go();});` +
+    `s.addEventListener("change",function(){if(key===null||key==="Enter"||key===" ")go();});` +
+    `s.addEventListener("blur",function(){key=null;s.value=cur;});` +
     // Coming Back to a page, the browser restores the picker to whatever was
     // last chosen on it — i.e. the theme just left, not the one on screen.
-    `addEventListener("pageshow",function(){var s=document.getElementById("theme");` +
-    `if(s)s.value=${JSON.stringify(pagePath(theme))};});</script>`;
+    `addEventListener("pageshow",function(){s.value=cur;});})();</script>`;
 
   // Order matters: do the <body> injection on the RAW theme first, so the
   // string can only match the real body tag — not a literal "<body>" that
@@ -572,15 +587,47 @@ function webPage(theme: EmbeddedTheme, origin: string, photoSrc: string): string
   return out;
 }
 
-// /themes — a plain index of every theme with links to its page and PDF.
+// A theme exactly as it prints — no top bar, no chat widget, no scripts — for
+// the /themes gallery to show as a live thumbnail (see galleryPage). Not a page
+// in its own right: kept out of search indexes and pointed at the real one.
+const PREVIEW_PARAM = "preview";
+function previewPage(theme: EmbeddedTheme, origin: string, photoSrc: string): string {
+  const head =
+    `<title>${escapeHtml(theme.name)} — preview</title>` +
+    `<meta name="robots" content="noindex">` +
+    `<link rel="canonical" href="${escapeHtml(origin + pagePath(theme))}">` +
+    // The frame is exactly one A4 sheet; a longer theme is cropped, not scrolled.
+    `<style>@media screen { html { overflow:hidden; } }</style>`;
+  return splice(theme, photoSrc).replace("<head>", `<head>${head}`);
+}
+
+// The sheet every theme is laid out on: A4 at 96 dpi, in CSS pixels.
+const SHEET_W = 794;
+const SHEET_H = 1123;
+
+// /themes — an index of every theme: a live thumbnail of the first page, with
+// links to the theme's page and PDF.
 function galleryPage(): string {
+  // The thumbnail is the theme's own preview page in a frame the size of an A4
+  // sheet, scaled down to the card. It is decoration for the link below it:
+  // hidden from assistive tech, out of the tab order, not clickable itself
+  // (the card's link is stretched over it), sandboxed, and only loaded as it
+  // scrolls into view.
   const cards = THEMES.map(
     (t) =>
-      `<li><a class="card" href="${escapeHtml(pagePath(t))}">` +
+      `<li><div class="thumb" aria-hidden="true"><iframe src="${escapeHtml(pagePath(t))}?${PREVIEW_PARAM}"` +
+      ` loading="lazy" sandbox tabindex="-1" width="${SHEET_W}" height="${SHEET_H}"></iframe></div>` +
+      `<div class="row"><a class="card" href="${escapeHtml(pagePath(t))}">` +
       `<div class="n">${escapeHtml(t.name)}${t.isDefault ? ' <span class="tag">default</span>' : ""}</div>` +
       `<div class="d">${escapeHtml(t.description)}</div></a>` +
-      `<a class="pdf" href="${escapeHtml(pdfPath(t))}" aria-label="${escapeHtml(t.name)} PDF">PDF</a></li>`,
+      `<a class="pdf" href="${escapeHtml(pdfPath(t))}" aria-label="${escapeHtml(t.name)} PDF">PDF</a></div></li>`,
   ).join("");
+  // Scale factor for the thumbnails: card width over sheet width. Every card
+  // in the grid is the same width, so one variable on the list covers them all.
+  const fit =
+    `<script>(function(){var u=document.getElementById("themes");function fit(){var t=u.querySelector(".thumb");` +
+    `if(t&&t.clientWidth)u.style.setProperty("--s",String(t.clientWidth/${SHEET_W}));}` +
+    `if(window.ResizeObserver)new ResizeObserver(fit).observe(u);addEventListener("resize",fit);fit();})();</script>`;
   return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <link rel="icon" href="data:image/svg+xml,${encodeURIComponent(FAVICON_SVG)}">
@@ -593,21 +640,42 @@ function galleryPage(): string {
     header a { color:#c9a86b; text-decoration:none; font-size:14px; }
     main { max-width:960px; margin:0 auto; padding:24px 16px 48px; }
     p.lead { color:#5b6172; margin:0 0 20px; }
-    ul { list-style:none; margin:0; padding:0; display:grid; gap:12px; grid-template-columns:repeat(auto-fill,minmax(280px,1fr)); }
-    li { display:flex; background:#fff; border-radius:10px; box-shadow:0 2px 10px rgba(22,33,90,.08); overflow:hidden; }
+    ul { list-style:none; margin:0; padding:0; display:grid; gap:16px; grid-template-columns:repeat(auto-fill,minmax(280px,1fr)); }
+    li { position:relative; display:flex; flex-direction:column; background:#fff; border-radius:10px;
+      box-shadow:0 2px 10px rgba(22,33,90,.08); overflow:hidden; transition:box-shadow .15s, transform .15s; }
+    li:hover { box-shadow:0 8px 24px rgba(22,33,90,.18); transform:translateY(-2px); }
+    @media (prefers-reduced-motion:reduce) { li { transition:none; } li:hover { transform:none; } }
+    .thumb { position:relative; aspect-ratio:${SHEET_W} / ${SHEET_H}; overflow:hidden; background:#f6f7fb;
+      border-bottom:1px solid #e2e5ec; }
+    .thumb iframe { position:absolute; top:0; left:0; width:${SHEET_W}px; height:${SHEET_H}px; border:0;
+      transform-origin:0 0; transform:scale(var(--s,.38)); pointer-events:none; }
+    .row { display:flex; flex:1; }
     .card { flex:1; padding:14px 16px; color:inherit; text-decoration:none; }
-    .card:hover { background:#f6f7fb; }
+    /* The link covers the thumbnail too, so the whole card is one target. */
+    .card::after { content:""; position:absolute; inset:0; }
+    li:hover .card { background:#f6f7fb; }
     .n { font-weight:700; font-size:15px; }
     .tag { font-size:10px; text-transform:uppercase; letter-spacing:1px; color:#151a26; background:#c9a86b; border-radius:4px; padding:2px 6px; vertical-align:middle; margin-left:6px; }
     .d { color:#5b6172; font-size:13px; line-height:1.45; margin-top:4px; }
-    .pdf { display:flex; align-items:center; padding:0 14px; color:#16215a; font-weight:700; text-decoration:none; border-left:1px solid #e2e5ec; font-size:13px; }
+    .pdf { position:relative; z-index:1; display:flex; align-items:center; padding:0 14px; color:#16215a; font-weight:700; text-decoration:none; border-left:1px solid #e2e5ec; font-size:13px; }
     .pdf:hover { background:#f6f7fb; }
     a:focus-visible { outline:2px solid #16215a; outline-offset:-2px; }
+    .card:focus-visible { outline:none; }
+    .card:focus-visible::after { outline:3px solid #16215a; outline-offset:-3px; border-radius:10px; }
+    @media (max-width:600px) {
+      ul { grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
+      .row { flex-direction:column; }
+      .card { padding:10px 12px; }
+      .n { font-size:14px; }
+      .d { display:none; }
+      .pdf { padding:10px 12px; border-left:0; border-top:1px solid #e2e5ec; justify-content:center; }
+    }
+    @media print { .thumb { display:none; } }
     header a:focus-visible { outline-color:#fff; outline-offset:2px; }
   </style></head><body>
   <header><h1>Aswin — Resume themes</h1><a href="/">← Back to resume</a></header>
   <main><p class="lead">${THEMES.length} layouts of the same resume. Pick one to view it; every theme has its own PDF.</p>
-  <ul>${cards}</ul></main></body></html>`;
+  <ul id="themes">${cards}</ul></main>${fit}</body></html>`;
 }
 
 // Anything that is not a route. A page rather than a bare "Not found" so a

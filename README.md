@@ -11,6 +11,9 @@ Chromium). No design tool, no lock-in — edit the source, push, done.
 - **Other themes:** https://resume.aswincloud.com/themes — same content, different
   layouts. Switch with the picker in the top bar or the ← / → keys. Each theme
   has its own page at `/themes/<id>` and PDF at `/themes/<id>/Aswin_Resume.pdf`.
+  The `/themes` index shows a live thumbnail of each one: the theme itself in a
+  scaled-down, sandboxed frame, served bare (no top bar, chat widget or scripts)
+  when a page URL is requested with `?preview`.
 
 The Worker renders a PDF the first time a given theme version is requested,
 caches it in KV, and serves the cached copy after that. Editing a theme changes
@@ -69,7 +72,10 @@ embedded faces; themes may also `@import` Google Fonts — as the first thing in
 their `<style>`, where CSS requires it — which visitors' browsers and Browser
 Run fetch at render time. Mark the name up as the page's top-level heading
 (`<h1>` or `role="heading" aria-level="1"`) and wrap the content in one main
-landmark (`<main>` or `role="main"`); the tests check both.
+landmark (`<main>` or `role="main"`); the tests check both. Anything outside
+it — a header band, a summary paragraph — needs a landmark of its own
+(`role="banner"`, or `role="region"` with an `aria-label`), and heading levels
+must not skip going down; `e2e/smoke.spec.js` checks that on every theme too.
 
 Most themes are one A4 page; seven are two-page layouts (`TWO_PAGE_THEMES` in
 `e2e/smoke.spec.js`, which checks every theme's printed page count). A theme

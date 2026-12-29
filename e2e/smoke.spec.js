@@ -50,6 +50,29 @@ test('theme picker switches to another theme', async ({ page }) => {
   await expect(page.locator('#dl')).toHaveAttribute('href', '/themes/bauhaus/Aswin_Resume.pdf?download');
 });
 
+test('theme picker can be browsed with the keyboard and switches on Enter', async ({ page }) => {
+  await page.goto('/');
+  const picker = page.locator('#theme');
+  await picker.focus();
+  // Arrowing through a closed <select> changes its value each time; that must
+  // not navigate (it used to, one page load and one lost focus per key press).
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowDown');
+  await page.waitForTimeout(300);
+  expect(new URL(page.url()).pathname).toBe('/');
+  await expect(picker).toBeFocused();
+  await expect(picker).toHaveValue('/themes/dark-tech');
+  // Leaving without confirming puts the picker back on the theme on screen.
+  await picker.blur();
+  await expect(picker).toHaveValue('/');
+
+  await picker.focus();
+  await page.keyboard.press('ArrowDown');
+  await Promise.all([page.waitForURL('**/themes/swiss-minimal'), page.keyboard.press('Enter')]);
+  // The instruction is exposed to assistive tech.
+  await expect(page.locator('#theme')).toHaveAccessibleDescription(/press Enter/);
+});
+
 test('arrow keys step through themes, but not with a modifier held', async ({ page }) => {
   await page.goto('/');
   // Alt+Left is the browser's Back shortcut; it must not be hijacked.
@@ -120,12 +143,97 @@ test('every theme prints to its intended number of A4 pages', async ({ page }) =
   expect(pages).toEqual(Object.fromEntries(ALL_THEMES.map((id) => [id, TWO_PAGE_THEMES.includes(id) ? 2 : 1])));
 });
 
+// Structure a screen-reader user navigates by, checked on the rendered page of
+// every theme: headings never skip a level going down (a sidebar's sections
+// may come before the name in source order), and no text sits outside a landmark (banner, main, a labelled
+// region, …) where landmark navigation would step over it.
+test('every theme has an unbroken heading outline and all content in landmarks', async ({ page }) => {
+  test.setTimeout(120_000);
+  const problems = {};
+  for (const id of ALL_THEMES) {
+    await page.goto(id === 'navy' ? '/' : `/themes/${id}`);
+    const found = await page.evaluate(() => {
+      const out = [];
+      const levels = [...document.querySelectorAll('h1,h2,h3,h4,h5,h6,[role="heading"]')]
+        .map((h) => Number(h.getAttribute('aria-level') ?? h.tagName.slice(1)));
+      levels.forEach((level, i) => {
+        if (i > 0 && level > levels[i - 1] + 1) out.push(`heading level jumps from ${levels[i - 1]} to ${level}`);
+      });
+
+      const LANDMARKS = 'main,[role="main"],header,[role="banner"],nav,[role="navigation"],aside,[role="complementary"],' +
+        'footer,[role="contentinfo"],[role="region"][aria-label]';
+      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const el = node.parentElement;
+        if (!node.textContent.trim() || el.closest('script,style,[aria-hidden="true"]')) continue;
+        if (!el.closest(LANDMARKS)) out.push(`outside landmarks: "${node.textContent.trim().slice(0, 40)}"`);
+      }
+      return out;
+    });
+    if (found.length) problems[id] = found;
+  }
+  expect(problems).toEqual({});
+});
+
 test('themes gallery lists every theme', async ({ page }) => {
   const resp = await page.goto('/themes');
   expect(resp?.status()).toBe(200);
   await expect(page).toHaveTitle('Aswin — Resume themes');
   await expect(page.locator('li a.card')).toHaveCount(THEME_COUNT);
   await expect(page.locator('li a.pdf').first()).toHaveAttribute('href', '/Aswin_Resume.pdf');
+});
+
+test('gallery shows a live, scaled thumbnail of every theme', async ({ page, external }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto('/themes');
+  const frames = page.locator('li .thumb iframe');
+  await expect(frames).toHaveCount(THEME_COUNT);
+  await expect(frames.nth(1)).toHaveAttribute('src', '/themes/swiss-minimal?preview');
+
+  // Decoration for the link under it: sandboxed, lazy, hidden from assistive
+  // tech and the tab order, and the card's link is what a click lands on.
+  const first = page.locator('li').first();
+  const frame = first.locator('iframe');
+  await expect(frame).toHaveAttribute('sandbox', '');
+  await expect(frame).toHaveAttribute('loading', 'lazy');
+  await expect(frame).toHaveAttribute('tabindex', '-1');
+  await expect(first.locator('.thumb')).toHaveAttribute('aria-hidden', 'true');
+  const hit = await first.locator('.thumb').evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.className;
+  });
+  expect(hit).toBe('card');
+
+  // An A4 sheet scaled to exactly fill the card's width.
+  const box = await first.locator('.thumb').evaluate((el) => {
+    const t = el.getBoundingClientRect();
+    const f = el.querySelector('iframe').getBoundingClientRect();
+    return { thumb: t.width, frame: f.width, ratio: t.height / t.width };
+  });
+  expect(Math.abs(box.frame - box.thumb)).toBeLessThan(1);
+  expect(box.ratio).toBeCloseTo(1123 / 794, 1);
+
+  // The preview is the theme itself: content and photo, none of the web chrome.
+  const preview = page.frameLocator('li:first-child iframe');
+  await expect(preview.locator('.name')).toHaveText('ASWIN');
+  await expect.poll(() => preview.locator('img.photo').evaluate((img) => img.naturalWidth)).toBeGreaterThan(0);
+  await expect(preview.locator('#topbar')).toHaveCount(0);
+  expect(external.filter((u) => new URL(u).hostname === 'support.aswincloud.com')).toEqual([]);
+
+  // Thumbnails further down load once scrolled to.
+  await page.locator('li').last().scrollIntoViewIfNeeded();
+  await expect(page.frameLocator('li:last-child iframe').locator('[aria-level="1"]')).toHaveText('ASWIN');
+});
+
+test('the PDF link on a gallery card is not covered by the card link', async ({ page }) => {
+  await page.goto('/themes');
+  const pdf = page.locator('li a.pdf').nth(1);
+  await expect(pdf).toHaveAttribute('href', '/themes/swiss-minimal/Aswin_Resume.pdf');
+  const hit = await pdf.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === el;
+  });
+  expect(hit).toBe(true);
 });
 
 test('support widget is wired up (against a local stub)', async ({ page, external }) => {
@@ -138,10 +246,10 @@ test('support widget is wired up (against a local stub)', async ({ page, externa
 test.describe('mobile viewport', () => {
   test.use({ viewport: { width: 375, height: 812 }, isMobile: true, hasTouch: true });
 
-  for (const path of ['/', '/themes/bauhaus', '/themes/cobalt-banner']) {
+  for (const path of ['/', '/themes', '/themes/bauhaus', '/themes/cobalt-banner']) {
     test(`${path} does not overflow horizontally`, async ({ page }) => {
       await page.goto(path);
-      await expect(page.locator('#topbar')).toBeVisible();
+      await expect(page.locator(path === '/themes' ? 'header' : '#topbar')).toBeVisible();
       const { scrollWidth, clientWidth } = await page.evaluate(() => ({
         scrollWidth: document.documentElement.scrollWidth,
         clientWidth: document.documentElement.clientWidth,

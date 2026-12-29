@@ -73,6 +73,18 @@ test('a launch that fails for another reason is retried once, then surfaces as i
   expect(h.time).toBeLessThan(LAUNCH_WAIT_MAX_MS / 5);
 });
 
+test('a launch that fails slowly, using up the wait window, still surfaces as itself', async () => {
+  const h = harness({ limits: [allowed], launch: [BROKEN] });
+  const launch = h.deps.launch;
+  // e.g. the browser process timing out on startup rather than failing fast.
+  h.deps.launch = async () => { h.time += LAUNCH_WAIT_MAX_MS; return launch(); };
+  const err = await acquireBrowser(h.deps).catch((e) => e);
+  // Not BrowserUnavailable: that would tell the visitor the rendering budget
+  // is in use and to retry in a second.
+  expect(err).toBe(BROKEN);
+  expect(h.launches).toBe(1);
+});
+
 test('a single failed launch is ridden out', async () => {
   const h = harness({ limits: [allowed], launch: [BROKEN, 'browser'] });
   expect(await acquireBrowser(h.deps)).toBe('browser');
